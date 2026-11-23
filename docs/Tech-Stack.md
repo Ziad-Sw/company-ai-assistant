@@ -12,7 +12,6 @@
 | **TypeScript** | إلزامي لكل الكود |
 | **Tailwind CSS** | الـstyling الأساسي، مبني على التوكنز في `Design-System.md` |
 | **Zustand** | state management — `authStore` (role, user, token)، `chatStore` (active conversation, streaming buffer) |
-| **@supabase/supabase-js** | الـlogin (signInWithPassword) + إدارة الجلسة (persist + silent refresh + onAuthStateChange) |
 | **next-intl** | دعم اللغتين عربي/إنجليزي |
 | **SSE / Fetch Streaming** | لعرض رد الـAI بشكل streaming زي ChatGPT/Claude |
 
@@ -29,10 +28,9 @@
 | **python-dotenv** | قراءة الـsecrets من `.env` (مش من ملفات تتترفع على GitHub) |
 
 **Endpoints الأساسية:**
-- `POST /chat` — streaming، بيعدي على الـLangGraph agent (**محمية** — `Authorization: Bearer` إلزامي، الـuser_id/الـrole بيتقروا من الـJWT على السيرفر)
-- `GET /conversations` — تاريخ محادثات الموظف الحالي (**محمية**، ownership من الـtoken)
-- `GET /me` — هوية الموظف من الجلسة المتحقق منها (`{user_id, role, full_name}`) — **محمية**
-- `GET /models` — قائمة الموديلات المجانية المتاحة من OpenRouter (ديناميكي) — **عمداً عامة** (القرار 4 في قسم 6)، مافيش أي حاجة حساسة فيها
+- `POST /chat` — streaming، بيعدي على الـLangGraph agent
+- `GET /conversations` — تاريخ محادثات الموظف الحالي
+- `GET /models` — قائمة الموديلات المجانية المتاحة من OpenRouter (ديناميكي)
 - `GET /admin/documents` — قائمة كل المستندات، مع فلترة بالـcategory والبحث بالاسم
 - `POST /admin/documents` — رفع مستند جديد (Admin فقط)
 - `PATCH /admin/documents/{id}` — تعديل category / تعطيل (Inactive) / تفعيل
@@ -40,9 +38,12 @@
 - `POST /admin/documents/{id}/reprocess` — إعادة extract/chunk/embed
 - `DELETE /admin/documents/{id}` — حذف نهائي
 - `GET /admin/documents/{id}/audit` — سجل من عدّل/رفع/حذف وإمتى
-- `POST /admin/employees` — إنشاء حساب موظف جديد (Admin فقط)، بيولّد إيميل + password مؤقت
-
-(الـendpoints الإدارية لسه هتتبني في Phase 3 — هتتحمى بـ`require_admin` في `app/auth/dependencies.py`.)
+- `GET /admin/employees` — قائمة كل الموظفين، مع فلترة بالـrole والبحث بالاسم/الإيميل
+- `POST /admin/employees` — إنشاء حساب موظف جديد (Admin فقط)، بيولّد إيميل + password مؤقت (مع فحص تكرار الاسم/الإيميل)
+- `PATCH /admin/employees/{id}` — تعديل الاسم و/أو الـrole
+- `POST /admin/employees/{id}/reset-password` — توليد باسورد مؤقت جديد (يُعرض مرة واحدة)
+- `DELETE /admin/employees/{id}` — حذف نهائي (مرفوض لو الموظف ده آخر Admin في النظام)
+- `GET /admin/employees/{id}/audit` — سجل العمليات على الموظف ده
 
 ## 3. Database & Vector Store
 
@@ -54,13 +55,13 @@
 
 | الجدول | المحتوى |
 |---|---|
-| `profiles` | id (PK متطابق مع `auth.users.id` — مش عمود user_id)، role (sales/hr/admin)، full_name، created_at — الإيميل في `auth.users` مش هنا (schema.sql الفعلي هو المرجع) |
+| `profiles` | user_id، role (sales/hr/admin)، full_name، email |
 | `conversations` | id، user_id، title، created_at |
 | `messages` | id، conversation_id، role (user/assistant)، content، created_at |
 | `documents` | id، title، category، access roles المسموحة، version، status (Active/Inactive/Processing/Failed)، uploaded_by، created_at |
 | `chunks` | id، document_id، content، embedding (vector)، metadata (jsonb: category, section, page) |
 | `eval_runs` | id، golden_question، expected_source، actual_answer، score، created_at |
-| `audit_logs` | id، actor_id (مين عمل العملية)، action (upload/edit/replace/deactivate/delete/reprocess)، target_type (document/employee)، target_id، created_at |
+| `audit_logs` | id، actor_id (مين عمل العملية)، action (upload/edit/replace/deactivate/delete/reprocess لـdocuments، أو add/edit/reset-password/delete لـemployees)، target_type (document/employee)، target_id، created_at |
 
 **الـ3 Categories المعتمدة لبيانات الشركة:**
 
@@ -71,6 +72,8 @@
 | `company_info_support` | ✅ | ✅ | ✅ |
 
 **طبقتين حماية للصلاحيات:** (1) فحص deterministic داخل الـLangGraph node قبل تنفيذ أي tool، (2) Row Level Security (RLS) في Postgres نفسه — حتى لو حصل bug في الكود، الداتابيز ترفض البيانات مش مصرح بيها.
+
+**حماية إضافية على جدول `profiles`:** قبل أي `DELETE` أو `UPDATE` لـ`role` على موظف من نوع `admin`، لازم فحص deterministic (مش قرار LLM) إن عدد الـadmins المتبقيين بعد العملية ≥ 1 — وإلا العملية تترفض على مستوى الـAPI قبل ما توصل للداتابيز أصلاً.
 
 ## 4. LLM & Embeddings
 
@@ -100,31 +103,14 @@
 
 ## 6. Authentication & Roles
 
-**Supabase Auth** — JWT-based، مفيش Sign-up عام — الموظف ميعملش حساب لنفسه. **Admin بس يقدر يضيف موظفين**: يكتب الاسم + الـrole، النظام يولّد الإيميل تلقائي (`الاسم@reelestate.demo` — دومين وهمي، مش gmail.com) وpassword مؤقت، بيتعرض مرة واحدة بس بعد الإنشاء. **3 حسابات Demo جاهزة** (seeded من Phase 0): Sales، HR، Admin — موثّقة في `docs/demo-accounts.md`.
-
-### الفلو (منفّذ فعلاً)
-
-```
-الموظف → /login → Supabase Auth (signInWithPassword) → access_token (JWT) في localStorage
-       → أي نداء API بـ Authorization: Bearer <token>
-       → الـbackend بيتحقق من الـJWT (signature + exp + aud + iss) → user_id من claim الـsub
-       → الـrole وfull_name من جدول profiles على السيرفر
-```
-
-### القرارات الخمسة المعتمدة (والـtrade-offs بتاعتهم)
-
-1. **التحقق من الـJWT: JWKS الأول + fallback لـHS256** (`app/auth/verification.py`). المفاتيح العامة من `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (PyJWKClient مع cache). لو الـJWKS مش متاح (شبكة) أو الـtoken موقّع بالمفتاح السيمتريك القديم، بنرجع للتحقق بـHS256 على `SUPABASE_JWT_SECRET` (اختياري في `.env`). **لماذا الـfallback مش ثغرة:** الـHS256 verification بيفشل على أي token مش موقّع فعلاً بالسر الصحيح، فمافيش مسار مفتوح للتزوير. `aud != "authenticated"` مرفوض في المسارين (PyJWT بيفشل فوراً).
-2. **الـrole مش بيتوثق أبداً من الـtoken ولا من أي input خارجي** — بيتقري دايماً من `profiles` على السيرفر (`app/auth/dependencies.py`). الـ`sub` الموقّع بس هو اللي بيتاخد من الـJWT. حتى لو موظف عدّل الـrole في نسخة token منتهية، الـbackend هيرجع 403/401 حسب جدول profiles.
-3. **RLS طبقة ثانوية، مش الحماية الرئيسية** — اتصال الـbackend بـPostgres (user `postgres`، owner الجداول) **بيتخطى RLS بالتصميم** (مطلوب للـembedding writes وschema ops). الحماية الفعلية = كود الـapp: `get_current_user`/`require_admin` + ownership checks في كل endpoint + الفحص deterministic جوه الـgraph. الـRLS policies (migrations/002_rls_policies.sql) موجودة عشان تحمي من الوصول المباشر بالـanon key (مثلاً Supabase REST العريان) — والـnegative control اتعمل: الـanon key مرفوض على كل الجداول.
-4. **`GET /models` عامة عمداً** — مافيش فيها أي بيانات حساسة، وبتُستخدم قبل الـlogin أصلاً (ممكن المستخدم يشوف الموديلات في صفحة الدخول لما الـdropdown يتبني).
-5. **Silent token refresh + redirect-on-401 في الـfrontend** (`lib/api/client.ts`): الـaccess token بيتجدد صامت لو قرب يخلص قبل أي نداء؛ لو الـrefresh فشل أو الـbackend رجّع 401 → مسح الجلسة (`authStore` + `signOut`) والتحويل لـ`/<locale>/login`. الـauthStore (Zustand + persist) **للعرض بس** — التفويض النهائي دايماً 401/403 من الـbackend.
-
-### نطاق متعمد خارج المرحلة دي
-
-- **Rate limiting** على الـbackend متأجل قرار (مذكور في الـspec الأصلي كملاحظة، مش متنفّذ).
-- `RequireAuth`/`RequireAdmin` في الـfrontend حماية **عرض بس** (منع وميض المحتوى) — مش بديل عن التحقق على السيرفر.
-
-**الأدوار:** `sales`، `hr`، `admin` — متخزنة في جدول `profiles`، وبتتحط في الـLangGraph state من أول خطوة (structured state، مش نص في الـprompt). مصفوفة الصلاحيات في قسم 3 (3 Categories).
+- **Supabase Auth** — JWT-based
+- **مفيش Sign-up عام** — الموظف ميعملش حساب لنفسه
+- **Admin بس يقدر يضيف موظفين**: يكتب الاسم + الـrole، النظام يولّد الإيميل تلقائي (`الاسم@reelestate.demo` — دومين وهمي، مش gmail.com، مع رقم تسلسلي عند تكرار الاسم) وpassword مؤقت، بيتعرض مرة واحدة بس بعد الإنشاء
+- **إدارة كاملة لدورة حياة الموظف**: الـAdmin يقدر كمان يعدّل (اسم/role)، يعمل reset password، ويحذف أي موظف — تفاصيل الفلو الكامل في `PRD.md` قسم 10.6
+- **حماية آخر Admin**: عملية `DELETE` على موظف Admin ترفض لو هو آخر حساب Admin متبقي في النظام (فحص deterministic قبل التنفيذ، مش قرار LLM)
+- **3 حسابات Demo جاهزة** (seeded من Phase 0): Sales، HR، Admin — موثّقة في `docs/demo-accounts.md`
+- **الأدوار:** `sales`، `hr`، `admin` — متخزنة في جدول `profiles`، وبتتحط في الـLangGraph state من أول خطوة (structured state، مش نص في الـprompt)
+- **ملاحظة إنتاجية:** توليد الباسورد وعرضه من شاشة الـAdmin تبسيط مقصود لمشروع الـPortfolio. في نظام إنتاج حقيقي، البديل الأصح هو invite-by-email flow عبر `supabase.auth.admin.inviteUserByEmail()` — الموظف يحط الباسورد بنفسه من رابط دعوة، والـAdmin ميشوفش الباسورد خالص
 
 ## 7. Evaluation & Observability
 
@@ -159,7 +145,7 @@ company-ai-assistant/
 │   │   /chat             → MessageBubble, ChatInput, ModelDropdown, StreamingIndicator; useChatStream
 │   │   /conversations     → ConversationList, ConversationItem (sidebar history)
 │   │   /admin-documents    → DocumentTable, DocumentFilters, DocumentUploader, CategoryPicker, VersionHistoryModal, AuditLogPanel
-│   │   /admin-employees     → EmployeeForm, GeneratedCredentials
+│   │   /admin-employees     → EmployeeTable, EmployeeFilters, EmployeeForm, GeneratedCredentials, ResetPasswordModal, DeleteEmployeeConfirm, AuditLogPanel
 │   ├── components/
 │   │   /ui              → Button, Dropdown, Avatar, Modal (من design-system.md)
 │   │   /shared            → Sidebar, Header, LanguageSwitcher
@@ -177,7 +163,7 @@ company-ai-assistant/
 │   │   ├── agent/            → LangGraph graph, nodes, tools (search_knowledge_base)
 │   │   ├── rag/                → chunking, embeddings, retrieval
 │   │   ├── db/                   → SQLAlchemy models, Supabase client
-│   │   ├── auth/                   → role checks, JWT verification
+│   │   ├── auth/                   → role checks, JWT verification, last-admin guard
 │   │   └── eval/                     → RAGAS scripts, golden dataset
 │   └── tests/
 │
@@ -193,12 +179,12 @@ company-ai-assistant/
 
 | Skill | يتفعّل إمتى | على إيه بالظبط |
 |---|---|---|
-| **Code Security** | **إلزامي** مع أي كود بيتعامل مع: user input، authentication، database queries، file operations، network requests، أو infrastructure config | خصوصاً: الـauth flow (login، JWT verification)، أي endpoint بيستقبل بيانات من المستخدم، أي SQL/ORM query، الـRLS policies |
+| **Code Security** | **إلزامي** مع أي كود بيتعامل مع: user input، authentication، database queries، file operations، network requests، أو infrastructure config | خصوصاً: الـauth flow (login، JWT verification)، أي endpoint بيستقبل بيانات من المستخدم، أي SQL/ORM query، الـRLS policies، فحص آخر Admin |
 | **Clean Code Guard** | بعد ما يتكتب/يتعدّل/يتريفاكتور أي كود production، **قبل** ما يتعرض أو يتعمله commit | كل كود Python (backend) وTypeScript (frontend) — Clean Code، SOLID، DRY، KISS، YAGNI |
 | **Test Guard** | بعد ما تتكتب/تتعدّل أي tests، **قبل** commit | pytest للـbackend، Jest/Vitest للـfrontend |
 | **Code Review** | وضع مراجعة عام — يُستخدم بدل التعديل المباشر لما المطلوب "مراجعة" مش "تنفيذ" | أي مرحلة فيها مراجعة كود قبل الدمج |
 | **Frontend Design** | وقت بناء أو تعديل أي UI component جديد | كل مكونات `/components/ui` و`/features/*/components` |
-| **UX Writing** | وقت كتابة أي نص ظاهر للمستخدم | رسائل الأخطاء، الـempty states، نص الأزرار، الـnotifications، رسالة رفض الصلاحية |
+| **UX Writing** | وقت كتابة أي نص ظاهر للمستخدم | رسائل الأخطاء، الـempty states، نص الأزرار، الـnotifications، رسالة رفض الصلاحية، رسالة منع حذف آخر Admin |
 | **Web Design Guidelines** | بعد بناء أي صفحة/component، **قبل** التسليم | مراجعة الـaccessibility ومطابقة معايير الواجهة |
 
 **ترتيب الاستخدام في أي مهمة تطوير:**
@@ -209,7 +195,7 @@ company-ai-assistant/
 
 ## 11. Environment & Secrets
 
-- `.env` — للـsecrets الحقيقية فقط (OpenRouter API key، Gemini API key، Supabase keys، و`SUPABASE_JWT_SECRET` الاختياري للـfallback) — **لا يترفع على GitHub** (في `.gitignore`)
+- `.env` — للـsecrets الحقيقية فقط (OpenRouter API key، Gemini API key، Supabase keys) — **لا يترفع على GitHub** (في `.gitignore`)
 - `docs/demo-accounts.md` — حسابات الـdemo الوهمية (إيميلات/باسوردز مش حقيقية) — ممكن تترفع عادي، مش secret
 
 ## 12. Progress Tracking

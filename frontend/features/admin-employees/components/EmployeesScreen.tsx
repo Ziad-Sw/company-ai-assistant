@@ -8,20 +8,25 @@ import { PlusIcon } from "@/components/ui/icons";
 
 import { AddEmployeeModal } from "./AddEmployeeModal";
 import { CredentialsModal } from "./CredentialsModal";
+import { EmployeeEditModal } from "./EmployeeEditModal";
+import { EmployeeFilters } from "./EmployeeFilters";
 import { EmployeeTable } from "./EmployeeTable";
 import { useEmployees } from "../hooks/useEmployees";
-import type { EmployeeCredentials } from "../types";
+import type { EmployeeCredentials, EmployeeSummary } from "../types";
 
 /**
- * شاشة إدارة الموظفين كاملة (PRD 10.6): قايمة الفريق + إضافة موظف
- * بكريدنشيالز مؤقتة بتتعرض مرة واحدة. الـtranslation namespace الوحيد:
- * adminEmployees.
+ * شاشة إدارة الموظفين كاملة (PRD 10.6): فلترة بالدور + بحث بالاسم/الإيميل +
+ * إضافة موظف بكريدنشيالز مؤقتة بتتعرض مرة واحدة + تعديل الاسم/الدور.
+ * الـtranslation namespace الوحيد: adminEmployees.
  */
 export function EmployeesScreen() {
   const t = useTranslations("adminEmployees");
   const controller = useEmployees();
   const [showAddModal, setShowAddModal] = useState(false);
   const [credentials, setCredentials] = useState<EmployeeCredentials | null>(null);
+  const [editing, setEditing] = useState<EmployeeSummary | null>(null);
+
+  const hasFilters = Boolean(controller.role || controller.searchInput);
 
   return (
     <div className="mx-auto flex h-full w-full max-w-6xl flex-col gap-4 overflow-y-auto p-4 md:p-6">
@@ -35,6 +40,8 @@ export function EmployeesScreen() {
           {t("addButton")}
         </Button>
       </div>
+
+      <EmployeeFilters controller={controller} />
 
       {controller.actionError ? (
         <div
@@ -60,22 +67,41 @@ export function EmployeesScreen() {
         </div>
       ) : controller.employees.length === 0 && !controller.isLoading ? (
         <div className="flex flex-col items-center gap-2 rounded-[var(--radius-lg)] border border-border bg-surface px-6 py-12 text-center">
-          <p className="text-sm font-medium text-foreground">{t("empty")}</p>
-          <p className="text-sm text-muted">{t("emptyHint")}</p>
+          {hasFilters ? (
+            <p className="text-sm font-medium text-foreground">{t("emptyFiltered")}</p>
+          ) : (
+            <>
+              <p className="text-sm font-medium text-foreground">{t("empty")}</p>
+              <p className="text-sm text-muted">{t("emptyHint")}</p>
+            </>
+          )}
         </div>
       ) : controller.isLoading ? (
         <p className="text-sm text-muted">{t("loading")}</p>
       ) : (
-        <EmployeeTable employees={controller.employees} />
+        <EmployeeTable employees={controller.employees} onEdit={setEditing} />
       )}
 
       {showAddModal ? (
         <AddEmployeeModal
+          saving={controller.isAdding}
           onClose={() => setShowAddModal(false)}
           onSubmit={async (payload) => {
             const created = await controller.add(payload);
             setShowAddModal(false);
             setCredentials(created);
+          }}
+        />
+      ) : null}
+
+      {editing ? (
+        <EmployeeEditModal
+          employee={editing}
+          saving={controller.isSaving}
+          onClose={() => setEditing(null)}
+          onSubmit={async (payload) => {
+            await controller.update(editing.id, payload);
+            setEditing(null);
           }}
         />
       ) : null}

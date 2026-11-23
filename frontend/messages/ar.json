@@ -185,18 +185,29 @@
     "retry": "جرب تاني",
     "empty": "مفيش موظفين لسه.",
     "emptyHint": "ضيف أول موظف يخليه يقدر يستخدم المساعد بصلاحيات دوره.",
+    "emptyFiltered": "مفيش موظفين مطابقين للفلتر ده.",
     "dismiss": "إخفاء",
     "dismissError": "إخفاء رسالة الخطأ",
     "table": {
       "name": "الاسم",
       "role": "الدور",
       "email": "الإيميل",
-      "createdAt": "تاريخ الإضافة"
+      "createdAt": "تاريخ الإضافة",
+      "actions": "إجراءات"
+    },
+    "filters": {
+      "searchPlaceholder": "بحث بالاسم أو الإيميل…",
+      "searchAriaLabel": "بحث في الموظفين بالاسم أو الإيميل",
+      "roleAriaLabel": "فلترة حسب الدور"
     },
     "roles": {
+      "all": "كل الأدوار",
       "sales": "مبيعات",
       "hr": "موارد بشرية",
       "admin": "أدمن"
+    },
+    "actions": {
+      "edit": "تعديل"
     },
     "roleDescriptions": {
       "sales": "بيجاوب على أسئلة العقارات وخطط السداد",
@@ -207,17 +218,20 @@
       "title": "إضافة موظف",
       "nameLabel": "الاسم بالكامل",
       "namePlaceholder": "مثال: سارة أحمد",
+      "nameHint": "حروف إنجليزية بس — إيميل الدخول بيتولّد من الاسم ده.",
       "roleLabel": "الدور",
       "rolePlaceholder": "اختار الدور…",
       "roleAriaLabel": "دور الموظف",
-      "emailLabel": "اسم الإيميل",
-      "emailPlaceholder": "مثال: sara.ahmed",
-      "emailHint": "هيدخل باسم name@reelestate.demo — حروف صغيرة وأرقام ونقط أو شرط.",
       "errorName": "اكتب اسم الموظف بالكامل.",
+      "errorEnglishName": "استخدم حروف إنجليزية بس.",
       "errorRole": "اختار الدور الأول.",
-      "errorEmail": "استخدم حروف صغيرة وأرقام ونقط أو شرط — من 2 لـ64 حرف، بتبدأ وبتخلص بحرف أو رقم.",
       "submit": "إنشاء الموظف",
       "cancel": "إلغاء"
+    },
+    "editModal": {
+      "title": "تعديل موظف",
+      "emailNote": "تغيير الاسم مش بيغيّر إيميل الدخول.",
+      "submit": "حفظ التعديلات"
     },
     "credentialsModal": {
       "title": "تم إنشاء الموظف",

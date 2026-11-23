@@ -8,25 +8,30 @@ import { Dropdown } from "@/components/ui/Dropdown";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 
-import { EMAIL_LOCAL_PATTERN, EMPLOYEE_ROLES, type EmployeeRole } from "../types";
+import {
+  EMPLOYEE_ROLES,
+  isEnglishName,
+  type EmployeeCreate,
+  type EmployeeRole,
+} from "../types";
 
 /**
- * مودال إضافة موظف (PRD 10.6): الاسم + الـrole + الـemail local-part.
- * الإيميل الكامل بيتكون من local@reelestate.demo (قرار 2026-11-17: مفيش
- * توليد تلقائي من الاسم — الأسامي العربية مش صالحة كإيميل). تحقق مبكر
- * بنفس pattern الـbackend عشان رسالة أسرع من الـ422.
+ * مودال إضافة موظف (PRD 10.6-ب): الاسم الإنجليزي + الـrole بس. الإيميل
+ * (`local@reelestate.demo`) بيتولّد في الـbackend من الاسم — مع لاحقة رقمية
+ * لو الاسم اتكرر. تحقق مبكر: الاسم ASCII إنجليزي عشان السيرفر ميرفضهوش (400).
  */
 export function AddEmployeeModal({
+  saving,
   onClose,
   onSubmit,
 }: {
+  saving: boolean;
   onClose: () => void;
-  onSubmit: (payload: { full_name: string; role: EmployeeRole; email_local: string }) => Promise<void>;
+  onSubmit: (payload: EmployeeCreate) => Promise<void>;
 }) {
   const t = useTranslations("adminEmployees");
   const [fullName, setFullName] = useState("");
   const [role, setRole] = useState<EmployeeRole | null>(null);
-  const [emailLocal, setEmailLocal] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const roleOptions = EMPLOYEE_ROLES.map((value) => ({
@@ -37,22 +42,21 @@ export function AddEmployeeModal({
 
   async function submit() {
     const trimmedName = fullName.trim();
-    const trimmedLocal = emailLocal.trim();
     if (!trimmedName) {
       setValidationError(t("addModal.errorName"));
+      return;
+    }
+    if (!isEnglishName(trimmedName)) {
+      setValidationError(t("addModal.errorEnglishName"));
       return;
     }
     if (!role) {
       setValidationError(t("addModal.errorRole"));
       return;
     }
-    if (!EMAIL_LOCAL_PATTERN.test(trimmedLocal)) {
-      setValidationError(t("addModal.errorEmail"));
-      return;
-    }
     setValidationError(null);
     try {
-      await onSubmit({ full_name: trimmedName, role, email_local: trimmedLocal });
+      await onSubmit({ full_name: trimmedName, role });
     } catch {
       // خطأ الـbackend بيتعرض في الـbanner — المودال بيفضل مفتوح للتصحيح
     }
@@ -79,6 +83,7 @@ export function AddEmployeeModal({
             maxLength={120}
             autoFocus
           />
+          <p className="text-xs text-muted">{t("addModal.nameHint")}</p>
         </div>
 
         <div className="flex flex-col gap-1.5">
@@ -90,27 +95,8 @@ export function AddEmployeeModal({
             placeholder={t("addModal.rolePlaceholder")}
             emptyLabel={t("addModal.rolePlaceholder")}
             ariaLabel={t("addModal.roleAriaLabel")}
+            disabled={saving}
           />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="employee-email" className="text-sm font-medium text-foreground">
-            {t("addModal.emailLabel")}
-          </label>
-          <Input
-            id="employee-email"
-            type="text"
-            dir="ltr"
-            value={emailLocal}
-            onChange={(event) => setEmailLocal(event.target.value.toLowerCase())}
-            placeholder={t("addModal.emailPlaceholder")}
-            maxLength={64}
-            inputMode="text"
-            autoCapitalize="none"
-            autoComplete="off"
-            spellCheck={false}
-          />
-          <p className="text-xs text-muted">{t("addModal.emailHint")}</p>
         </div>
 
         {validationError ? (
@@ -118,8 +104,10 @@ export function AddEmployeeModal({
         ) : null}
 
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onClose}>{t("addModal.cancel")}</Button>
-          <Button type="submit">{t("addModal.submit")}</Button>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>
+            {t("addModal.cancel")}
+          </Button>
+          <Button type="submit" loading={saving}>{t("addModal.submit")}</Button>
         </div>
       </form>
     </Modal>

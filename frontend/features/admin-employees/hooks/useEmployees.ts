@@ -2,24 +2,43 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { createEmployee, listEmployees } from "../api/employees";
-import type { EmployeeCreate, EmployeeCredentials, EmployeeSummary } from "../types";
+import { createEmployee, listEmployees, updateEmployee } from "../api/employees";
+import type {
+  EmployeeCreate,
+  EmployeeCredentials,
+  EmployeeRole,
+  EmployeeSummary,
+  EmployeeUpdate,
+} from "../types";
+
+const SEARCH_DEBOUNCE_MS = 400;
 
 /**
- * حالة شاشة الموظفين: القايمة + الإضافة. الـloading مشتق من employees === null
- * (نمط useModels/useDocuments)، والجلب في effect بـpromise callback بس
- * (مفيش setState متزامن). مفيش polling — الحالة هنا فورية (الإنشاء متزامن).
+ * حالة شاشة الموظفين: القايمة + فلتر الـrole + البحث + الإضافة/التعديل.
+ * الـloading مشتق من employees === null (نمط useModels/useDocuments)، والجلب
+ * الأولي والفلترة في effect بـpromise callback بس (مفيش setState متزامن).
+ * البحث بيتأجل بـdebounce، والـrole بيرفرش فوراً.
  */
 export function useEmployees() {
   // null = جاري التحميل الأولي — مش نفس القايمة الفاضية بعد الفشل
   const [employees, setEmployees] = useState<EmployeeSummary[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [role, setRole] = useState<EmployeeRole | null>(null);
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [isAdding, setIsAdding] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
+  const fetchList = useCallback(
+    () => listEmployees(role, search),
+    [role, search]
+  );
+
+  // جلب القايمة حسب الفلتر — الـsetState كله جوه callbacks الـpromise.
   useEffect(() => {
     let cancelled = false;
-    listEmployees()
+    fetchList()
       .then((list) => {
         if (cancelled) return;
         setEmployees(list);
@@ -33,52 +52,89 @@ export function useEmployees() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [fetchList]);
+
+  // الـdebounce بتاع البحث: بنكتب في searchInput فوراً، والـsearch الفعلي بيتحدث بعد سكون.
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   /** إعادة جلب يدوية (زرار retry) — event handler فالـsetState المتزامن مسموح فيه. */
   const reload = useCallback(async () => {
     try {
-      const list = await listEmployees();
-      setEmployees(list);
+      setEmployees(await fetchList());
       setLoadFailed(false);
     } catch {
       setLoadFailed(true);
     }
-  }, []);
+  }, [fetchList]);
+
+  /** إعادة جلب بعد نجاح mutation — فشلها مش بيلغي النجاح ولا بيعرض شاشة خطأ. */
+  const refreshSilently = useCallback(async () => {
+    try {
+      setEmployees(await fetchList());
+      setLoadFailed(false);
+    } catch {
+      // القايمة هتتظبط مع أي reload
+    }
+  }, [fetchList]);
 
   /** إنشاء موظف — بيرجّع الكريدنشيالز للمودال، والخطأ بيتعرض في الـbanner.
    *  بعد النجاح بنجيب القايمة من السيرفر تاني (الـresponse مفيهوش created_at —
    *  ممنوع نصنع بيانات محلياً). */
-  const add = useCallback(async (payload: EmployeeCreate): Promise<EmployeeCredentials> => {
-    setActionError(null);
-    setIsAdding(true);
-    try {
-      const credentials = await createEmployee(payload);
+  const add = useCallback(
+    async (payload: EmployeeCreate): Promise<EmployeeCredentials> => {
+      setActionError(null);
+      setIsAdding(true);
       try {
-        const list = await listEmployees();
-        setEmployees(list);
-        setLoadFailed(false);
-      } catch {
-        // القايمة هتتظبط مع أي reload — فشلها مش بيلغي نجاح الإنشاء
+        const credentials = await createEmployee(payload);
+        await refreshSilently();
+        return credentials;
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : String(error));
+        throw error;
+      } finally {
+        setIsAdding(false);
       }
-      return credentials;
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error));
-      throw error;
-    } finally {
-      setIsAdding(false);
-    }
-  }, []);
+    },
+    [refreshSilently]
+  );
+
+  /** تعديل موظف — نفس نمط الإضافة: خطأ في الـbanner وإعادة جلب بعد النجاح
+   *  (الاسم/الدور ممكن يخرجوه بره الفلتر الحالي). */
+  const update = useCallback(
+    async (employeeId: string, payload: EmployeeUpdate): Promise<void> => {
+      setActionError(null);
+      setIsSaving(true);
+      try {
+        await updateEmployee(employeeId, payload);
+        await refreshSilently();
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : String(error));
+        throw error;
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [refreshSilently]
+  );
 
   return {
     employees: employees ?? [],
     isLoading: employees === null,
     loadFailed,
     reload: () => void reload(),
+    role,
+    setRole,
+    searchInput,
+    setSearchInput,
     actionError,
     clearActionError: () => setActionError(null),
     isAdding,
+    isSaving,
     add,
+    update,
   };
 }
 

@@ -46,7 +46,7 @@
 | 3 | **Conversation History (Sidebar)** | قائمة بالمحادثات السابقة، رجوع لأي محادثة قديمة |
 | 4 | **Model Selection (Dropdown)** | اختيار موديل من الموديلات المجانية المتاحة في OpenRouter |
 | 5 | **Document Management (Admin only)** | صفحة مستقلة لإدارة knowledge base الشركة بالكامل: عرض كل المستندات، رفع جديد، تعديل الـcategory، استبدال بنسخة محدّثة، تعطيل/حذف، إعادة معالجة، وسجل من رفع إيه وإمتى |
-| 6 | **Add Employee (Admin only)** | إنشاء حساب موظف جديد بتحديد role، وتوليد إيميل/password تلقائي |
+| 6 | **Manage Employees (Admin only)** | صفحة مستقلة لإدارة حسابات الموظفين بالكامل: عرض وفلترة، إضافة، تعديل، إعادة تعيين الباسورد، حذف، وaudit trail |
 
 ## 6. Agent Behavior
 
@@ -165,16 +165,59 @@
 → متاحة كسجل بسيط تحت كل مستند، مش صفحة منفصلة في Phase الأول
 ```
 
-### 10.6 Add Employee (Admin)
+### 10.6 Manage Employees (Admin)
+
+صفحة مستقلة (`/admin/employees`) بتدير دورة حياة الموظف كاملة:
+
+**أ) عرض وفلترة**
 ```
-الـAdmin يفتح صفحة Admin → Employees
-→ يضغط "Add Employee"
+الـAdmin يفتح Admin → Employees
+→ يشوف قائمة كل الموظفين: الاسم، الإيميل، الـrole، تاريخ الإضافة
+→ يقدر يفلتر حسب الـrole أو يبحث بالاسم/الإيميل
+```
+
+**ب) إضافة موظف جديد**
+```
+يضغط "Add Employee"
 → يكتب الاسم + يختار الـrole (Sales/HR/Admin)
+→ النظام يتأكد إن الاسم مش متكرر (لو متكرر، يولّد الإيميل برقم تسلسلي: ahmed.ali2@reelestate.demo)
 → النظام يولّد الإيميل تلقائي (الاسم@reelestate.demo) + password مؤقت
 → الكريدنشيالز تتعرض مرة واحدة بس على الشاشة (مع تنبيه "احفظها دلوقتي، مش هتظهر تاني")
 → الـAdmin يبعتها يدوياً للموظف
 → الموظف الجديد يظهر في قائمة الموظفين
 ```
+
+**ج) تعديل موظف موجود**
+```
+يضغط على موظف من القائمة
+→ يقدر: يغيّر الاسم | يغيّر الـrole (Sales/HR/Admin)
+→ تغيير الـrole ساري فوراً على أي جلسة مفتوحة للموظف ده
+```
+
+**د) إعادة تعيين الباسورد (Reset Password)**
+```
+يضغط "Reset Password" على موظف معين
+→ النظام يولّد password مؤقت جديد
+→ الباسورد الجديد يتعرض مرة واحدة بس على الشاشة (مع نفس تنبيه الإنشاء)
+→ الـAdmin يبعته يدوياً للموظف
+```
+
+**هـ) حذف موظف**
+```
+يضغط "Delete" على موظف معين
+→ تأكيد إلزامي قبل الحذف (نافذة "متأكد إنك عايز تحذف [الاسم]؟")
+→ لو الموظف ده هو آخر حساب Admin في النظام: الحذف مرفوض برسالة واضحة
+   ("لازم يفضل Admin واحد على الأقل في النظام")
+→ غير كده: الحذف يتم نهائياً
+```
+
+**و) Audit Trail**
+```
+كل عملية (إضافة/تعديل/reset password/حذف) بتتسجل في audit_logs
+بـ target_type = "employee": مين عملها + العملية + على مين + إمتى
+```
+
+**ملاحظة أمان:** مفيش حالة "Inactive" للموظفين — الموظف إما موجود (Active) أو محذوف نهائياً. القرار ده مقصود لتبسيط الـMVP؛ في نظام إنتاج حقيقي الأفضل تعطيل مش حذف (عشان الـaudit trail والمحادثات القديمة). الـAdmin عنده صلاحية كاملة على كل الموظفين بما فيهم نفسه، ما عدا استثناء واحد: ما ينفعش يتحذف آخر Admin في النظام.
 
 ## 11. Phased Roadmap
 
@@ -185,7 +228,7 @@
 | **0** | إعداد: repo، الـfolder structure، Supabase project، الـschema، توليد بيانات الشركة الوهمية | بيئة شغالة وبيانات جاهزة |
 | **1** | RAG MVP: ingestion، chunking، embeddings، retrieval بالـcategory، `/chat` بـstreaming، UI أساسي (شات + sidebar + model dropdown)، Login بالأدوار الثلاثة | سؤال وجواب بمصادر، permission filtering شغال |
 | **2** | Agent كامل بـLangGraph: category routing، query rewriting، self-check للإجابة، memory للمحادثة، HITL interrupt | agent بقرارات agentic حقيقية |
-| **3** | Document Management + Add Employee (واجهات الـAdmin) | إدارة كاملة من غير تدخل يدوي في الداتابيز |
+| **3** | Document Management + Manage Employees (واجهات الـAdmin) | إدارة كاملة من غير تدخل يدوي في الداتابيز |
 | **4** | Evaluation + Observability: golden dataset، RAGAS، tracing | تقرير أرقام قبل/بعد |
 | **5** | Production polish: guardrails، نشر live، README + architecture diagram + demo video | مشروع جاهز للـPortfolio |
 
@@ -195,3 +238,4 @@
 - **حد OpenRouter اليومي:** 50 request/يوم ممكن يخلص بسرعة وقت التطوير والاختبار — الحل: caching + fallback models + بيانات اختبار صغيرة
 - **تغيّر الموديلات المجانية:** بتتغير وتختفي بدون إنذار — الـdropdown لازم يتعامل مع الحالة دي بشكل مرن
 - **دقة اختيار الـcategory من الـagent:** محتاج اختبار فعلي على أسئلة غامضة (سؤال ممكن يخص أكتر من category)
+- **توليد الباسورد وعرضه يدوياً (Add Employee / Reset Password):** ده تبسيط مقصود لمشروع الـPortfolio، والـAdmin بيشوف الباسورد لحظياً. في شركة حقيقية الممارسة الأصح هي **invite-by-email flow**: الـAdmin يدخل بس اسم وإيميل حقيقي للموظف، والنظام يبعت لينك دعوة صالح لمدة محدودة، والموظف يحط الباسورد بنفسه من غير ما الـAdmin يشوفه خالص (Supabase عنده `inviteUserByEmail()` جاهزة لده)

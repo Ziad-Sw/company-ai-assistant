@@ -7,7 +7,7 @@ export const EMPLOYEE_ROLES: EmployeeRole[] = ["sales", "hr", "admin"];
 export type EmployeeSummary = {
   id: string;
   full_name: string;
-  role: string;
+  role: EmployeeRole;
   email: string | null;
   created_at: string;
 };
@@ -17,16 +17,23 @@ export type EmployeeCredentials = {
   id: string;
   email: string;
   full_name: string;
-  role: string;
+  role: EmployeeRole;
   temp_password: string;
 };
 
-/** جسم POST /admin/employees — الـemail local-part بس، الدومين من الـbackend. */
+/** جسم POST /admin/employees — الإيميل بيتولّد في الـbackend من الاسم الإنجليزي. */
 export type EmployeeCreate = {
   full_name: string;
   role: EmployeeRole;
-  email_local: string;
 };
 
-/** نفس pattern الـbackend (`_EMAIL_LOCAL_PATTERN`) — تحقق مبكر قبل الإرسال. */
-export const EMAIL_LOCAL_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])$/;
+/** جسم PATCH /admin/employees/{id} — حقل واحد على الأقل (الاسم و/أو الـrole). */
+export type EmployeeUpdate = {
+  full_name?: string;
+  role?: EmployeeRole;
+};
+
+/** الاسم لازم ASCII إنجليزي — الـbackend بيرفض غيره (400) قبل توليد الإيميل. */
+export function isEnglishName(value: string): boolean {
+  return /^[\x20-\x7E]+$/.test(value);
+}

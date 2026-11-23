@@ -14,13 +14,26 @@ from uuid import UUID
 
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.db.session import get_session_factory
 
-__all__ = ["AuditEntry", "list_target_audit", "record_audit"]
+__all__ = ["AuditEntry", "insert_audit", "list_target_audit", "record_audit"]
 
 _ACTIONS = frozenset(
-    {"upload", "edit", "replace", "deactivate", "activate", "delete", "reprocess", "add_employee"}
+    {
+        "upload",
+        "edit",
+        "replace",
+        "deactivate",
+        "activate",
+        "delete",
+        "reprocess",
+        "add_employee",
+        "edit_employee",
+        "reset_password",
+        "delete_employee",
+    }
 )
 _TARGET_TYPES = frozenset({"document", "employee"})
 
@@ -35,29 +48,45 @@ class AuditEntry(BaseModel):
     created_at: datetime
 
 
-def record_audit(actor_id: UUID | None, action: str, target_type: str, target_id: UUID) -> None:
-    """يكتب صف واحد في السجل — الـaction/target_type قيمهم قادمة من كود التطبيق
-    (متحقق منها ضد الـfrozenset هنا — defense in depth ضد الـCHECK في الـschema)."""
+def _validate(action: str, target_type: str) -> None:
     if action not in _ACTIONS:
         raise ValueError(f"action مش معروفة: {action}")
     if target_type not in _TARGET_TYPES:
         raise ValueError(f"target_type مش معروفة: {target_type}")
 
+
+def insert_audit(
+    session: Session,
+    actor_id: UUID | None,
+    action: str,
+    target_type: str,
+    target_id: UUID,
+) -> None:
+    """نفس INSERT بتاع record_audit بس جوه transaction موجودة — للعمليات اللي
+    الـaudit لازم يبقى atomic معاها (حذف/تعديل موظف)، عشان مايبقاش فيه
+    عملية ناجحة من غير سطر سجل أو العكس."""
+    _validate(action, target_type)
+    session.execute(
+        text(
+            """
+            INSERT INTO public.audit_logs (actor_id, action, target_type, target_id)
+            VALUES (:actor_id, :action, :target_type, :target_id)
+            """
+        ),
+        {
+            "actor_id": actor_id,
+            "action": action,
+            "target_type": target_type,
+            "target_id": target_id,
+        },
+    )
+
+
+def record_audit(actor_id: UUID | None, action: str, target_type: str, target_id: UUID) -> None:
+    """يكتب صف واحد في السجل — الـaction/target_type قيمهم قادمة من كود التطبيق
+    (متحقق منها ضد الـfrozenset هنا — defense in depth ضد الـCHECK في الـschema)."""
     with get_session_factory().begin() as session:
-        session.execute(
-            text(
-                """
-                INSERT INTO public.audit_logs (actor_id, action, target_type, target_id)
-                VALUES (:actor_id, :action, :target_type, :target_id)
-                """
-            ),
-            {
-                "actor_id": actor_id,
-                "action": action,
-                "target_type": target_type,
-                "target_id": target_id,
-            },
-        )
+        insert_audit(session, actor_id, action, target_type, target_id)
 
 
 def list_target_audit(target_type: str, target_id: UUID) -> list[AuditEntry]:

@@ -24,7 +24,7 @@ create table if not exists public.documents (
   language text not null default 'mixed',
   source_path text,                  -- مسار الملف الأصلي (للمرجعية)
   status text not null default 'active' check (status in ('active', 'inactive', 'processing', 'failed')),
-  uploaded_by uuid references public.profiles(id),
+  uploaded_by uuid references public.profiles(id) on delete set null,
   updated_at timestamptz not null default now(),
   created_at timestamptz not null default now()
 );
@@ -83,10 +83,11 @@ create table if not exists public.eval_runs (
 -- الـtarget_id من غير foreign key عمداً: سجل الحذف يفضل موجود بعد تمسح صف المستند.
 create table if not exists public.audit_logs (
   id uuid primary key default gen_random_uuid(),
-  actor_id uuid references public.profiles(id),
+  actor_id uuid references public.profiles(id) on delete set null,
   action text not null check (action in (
     'upload', 'edit', 'replace', 'deactivate', 'activate',
-    'delete', 'reprocess', 'add_employee'
+    'delete', 'reprocess',
+    'add_employee', 'edit_employee', 'reset_password', 'delete_employee'
   )),
   target_type text not null check (target_type in ('document', 'employee')),
   target_id uuid not null,

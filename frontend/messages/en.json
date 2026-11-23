@@ -185,18 +185,29 @@
     "retry": "Try again",
     "empty": "No employees yet.",
     "emptyHint": "Add the first employee to give them chat access with their role's permissions.",
+    "emptyFiltered": "No employees match these filters.",
     "dismiss": "Dismiss",
     "dismissError": "Dismiss the error",
     "table": {
       "name": "Name",
       "role": "Role",
       "email": "Email",
-      "createdAt": "Added"
+      "createdAt": "Added",
+      "actions": "Actions"
+    },
+    "filters": {
+      "searchPlaceholder": "Search by name or email…",
+      "searchAriaLabel": "Search employees by name or email",
+      "roleAriaLabel": "Filter by role"
     },
     "roles": {
+      "all": "All roles",
       "sales": "Sales",
       "hr": "HR",
       "admin": "Admin"
+    },
+    "actions": {
+      "edit": "Edit"
     },
     "roleDescriptions": {
       "sales": "Answers questions about properties and payment plans",
@@ -207,17 +218,20 @@
       "title": "Add an employee",
       "nameLabel": "Full name",
       "namePlaceholder": "e.g. Sara Ahmed",
+      "nameHint": "English letters only — the sign-in email is generated from this name.",
       "roleLabel": "Role",
       "rolePlaceholder": "Pick a role…",
       "roleAriaLabel": "Employee role",
-      "emailLabel": "Email username",
-      "emailPlaceholder": "e.g. sara.ahmed",
-      "emailHint": "Signs in as this name @reelestate.demo — lowercase letters, numbers, dots, or dashes.",
       "errorName": "Enter the employee's full name.",
+      "errorEnglishName": "Use English letters only.",
       "errorRole": "Pick a role first.",
-      "errorEmail": "Use lowercase letters, numbers, dots, or dashes — 2 to 64 characters, starting and ending with a letter or number.",
       "submit": "Create employee",
       "cancel": "Cancel"
+    },
+    "editModal": {
+      "title": "Edit employee",
+      "emailNote": "Changing the name doesn't change the sign-in email.",
+      "submit": "Save changes"
     },
     "credentialsModal": {
       "title": "Employee created",
