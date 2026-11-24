@@ -27,6 +27,7 @@ __all__ = [
     "EmployeeNotFoundError",
     "EmployeeRow",
     "LastAdminError",
+    "create_employee_profile",
     "delete_employee",
     "find_employee",
     "list_employees",
@@ -93,6 +94,13 @@ _UPDATE_SQL = text(
 
 _DELETE_SQL = text("DELETE FROM public.profiles WHERE id = :user_id")
 
+_INSERT_PROFILE_SQL = text(
+    """
+    INSERT INTO public.profiles (id, full_name, role)
+    VALUES (:user_id, :full_name, :role)
+    """
+)
+
 
 def _row_from_mapping(row: Mapping[str, Any]) -> EmployeeRow:
     return EmployeeRow(
@@ -140,6 +148,27 @@ def list_employees(role: str | None = None) -> list[EmployeeRow]:
 def find_employee(user_id: UUID) -> EmployeeRow | None:
     with get_session_factory().begin() as session:
         return _find_in_session(session, user_id)
+
+
+def create_employee_profile(
+    user_id: UUID,
+    *,
+    full_name: str,
+    role: str,
+    actor_id: UUID,
+) -> None:
+    """صف الـprofile + سطر audit في نفس الـtransaction.
+
+    الـAPI بيدعوها بعد ما حساب auth.users اتعمل: لو الكتابة هنا فشلت، الـAPI
+    بيمسح حساب الـAuth (compensating delete) — فالـaudit مايتسجلش لحساب مش
+    موجود، ومايبقاش فيه موظف اتعمل من غير سطر سجل.
+    """
+    with get_session_factory().begin() as session:
+        session.execute(
+            _INSERT_PROFILE_SQL,
+            {"user_id": user_id, "full_name": full_name, "role": role},
+        )
+        audit_store.insert_audit(session, actor_id, "add_employee", "employee", user_id)
 
 
 def update_employee(

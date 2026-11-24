@@ -246,3 +246,21 @@ export function UsersIcon({ size = "sm", className }: IconProps) {
     </svg>
   );
 }
+
+/** مفتاح دائري — أكشنز إعادة تعيين الباسورد في جدول الموظفين (lucide key-round). */
+export function KeyIcon({ size = "sm", className }: IconProps) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className={iconClasses(size, className)}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+    >
+      <circle cx="8" cy="15" r="4" />
+      <path d="m10.85 12.15 7.65-7.65a2 2 0 1 1 2.83 2.83l-1.42 1.42" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="m16 8 2 2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}

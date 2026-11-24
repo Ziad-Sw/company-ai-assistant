@@ -15,6 +15,12 @@
 - retrieve_chunks بتتنادى زي ما هي من غير تعديل — والـre-check الداخلي بتاعها
   لـresolve_categories بيفضل طبقة حماية تانية (defense in depth) حتى لو الـnode
   لسه فحص برضه.
+- self_check قرار **بين retrieve وrespond**: هل الـchunks فيها إجابة فعلية؟
+  بيتنادى بس في نطاق الشك (needs_self_check) — فوق الحد الموثوق الثقة كافية
+  وتحت حد الصلة الـretrieval أصلاً رد "مش لاقي"، فالـLLM call بيقتصر على
+  الحالات الرمادية بدل ما يتضاعف استهلاك الـquota في كل رد. فشل النداء أو رد
+  غير مفهوم = fail-open (بنكمّل للرد العادي ونسجّل السبب) — نفس فلسفة
+  decide_category: مش بنمنع الموظف بسبب عطل تحتنا.
 - الـstreaming: respond بيكتب على الـstream writer بتاع LangGraph بعقود payload
   ثابتة اللي chat.py بيحوّلها لـSSE حرفياً:
       {"type": "token", "text": ...}   مرة أو أكتر
@@ -30,7 +36,7 @@ from typing import Literal
 from langgraph.config import get_stream_writer
 from openai import APIError
 
-from app.agent.prompts import build_category_decision_prompt
+from app.agent.prompts import build_answerability_prompt, build_category_decision_prompt
 from app.agent.state import AgentState
 from app.db.conversation_store import list_messages
 from app.llm.openrouter_client import complete_chat, stream_chat_completion
@@ -52,9 +58,15 @@ _CATEGORY_TOKENS = ("property_listings", "payment_policies", "company_info_suppo
 # الحقيقية)، مش رقم متخمين: off-topic بتقف عند ≤0.5113، وon-topic بتبدأ من ≥0.7074،
 # والـborderline الغير مغطى في البيانات (إيجار/تمويل) 0.525–0.565. بيتطبق على
 # الـtop-1 بس (مش كل الـchunks — رتب 2-5 في الأسئلة الصحيحة بينزلوا تحت الـ0.60
-# عادي). الاستثناء المعلوم والمقبول: سؤال العقارات التجارية طلع 0.6275 وهيعد —
-# بيتُقفل بself-check في مرحلة لاحقة (node بين retrieve وrespond)، مش بالـthreshold.
+# عادي).
 RETRIEVAL_RELEVANCE_THRESHOLD = 0.60
+
+# 0.70 = أول درجة اتشافت لسؤال on-topic (0.7074) بهامش أمان. النطاق
+# [0.60, 0.70) هو **نطاق الشك**: عدّى حد الصلة بس مش على ثقة كافية، وهنا بس
+# self_check بيسأل الـLLM. الحالة اللي دفعته: سؤال العقارات التجارية طلع 0.6275
+# وعدّى الـthreshold وهو مش إجابة حقيقية — فبدل ما نرفع الحد (ونخسر أسئلة صح
+# واقعة في 0.60–0.70) بنتحقق من الحالة نفسها.
+SELF_CHECK_TRUSTED_SCORE = 0.70
 
 MODEL_ERROR_MESSAGE = "الموديل مارجّعش رد — جرّب تاني أو اختار موديل تاني."
 EMPTY_ANSWER_MESSAGE = "الموديل رجّع رد فاضي — جرّب تاني أو اختار موديل تاني."
@@ -121,6 +133,50 @@ def retrieve(state: AgentState) -> dict:
     return {"retrieved_chunks": chunks, "retrieval_ok": retrieval_ok}
 
 
+def needs_self_check(top_similarity: float) -> bool:
+    """هل درجة أفضل chunk في نطاق الشك؟ (عدّت حد الصلة بس مش على الثقة الكافية).
+
+    الحافة السفلى مضمونة أصلاً من retrieve، لكن بنكتبها هنا صريحة عشان الدالة
+    تفضل صح لو اتندت من مكان تاني، وتفضل مفهومة كـ"تعريف النطاق" في الاختبار.
+    """
+    return RETRIEVAL_RELEVANCE_THRESHOLD <= top_similarity < SELF_CHECK_TRUSTED_SCORE
+
+
+def parse_answerable(raw: str) -> bool | None:
+    """YES/NO من رد الموديل، أو None لو الرد مش مفهوم (الكولر بيقرر fail-open)."""
+    reply = raw.strip().strip("`'\" .!").upper()
+    if reply.startswith("NO"):
+        return False
+    if reply.startswith("YES"):
+        return True
+    return None
+
+
+async def self_check(state: AgentState) -> dict:
+    """تتحقق إن الـchunks فيها إجابة فعلية قبل ما نصرف رد (بين retrieve وrespond).
+
+    بره نطاق الشك مش بنصرف LLM call خالص: فوق 0.70 الثقة كافية، وتحت 0.60
+    الـretrieval أصلاً رجّع "مش لاقي". الـfail-open مقصود: عطل في النداء أو رد
+    مش مفهوم مايمنعش الموظف — بيرجع للحالة اللي كانت قبل الـnode وبيتسجل في اللوج.
+    """
+    chunks = state["retrieved_chunks"]
+    if not needs_self_check(chunks[0].similarity_score):
+        return {"answerable": True}
+
+    prompt = build_answerability_prompt(state["question"], chunks)
+    try:
+        raw = await complete_chat(state["model"], [{"role": "user", "content": prompt}])
+    except APIError as exc:
+        logger.warning("Self-check call failed (model=%s): %r", state["model"], exc)
+        return {"answerable": True}
+
+    verdict = parse_answerable(raw)
+    if verdict is None:
+        logger.warning("Unparseable self-check reply (model=%s): %r", state["model"], raw)
+        return {"answerable": True}
+    return {"answerable": verdict}
+
+
 async def respond(state: AgentState) -> dict:
     """الإجابة من الـcontext المفلتر بالصلاحيات — بنفس برومبت الـgrounded RAG بدون تغيير.
 
@@ -162,20 +218,29 @@ def route_after_permission(state: AgentState) -> Literal["denied", "retrieve"]:
     return "denied" if state["permission_result"] == "denied" else "retrieve"
 
 
-def route_after_retrieve(state: AgentState) -> Literal["respond", "not_found"]:
-    return "respond" if state["retrieval_ok"] else "not_found"
+def route_after_retrieve(state: AgentState) -> Literal["verify", "not_found"]:
+    return "verify" if state["retrieval_ok"] else "not_found"
 
 
-# __all__: اللي بيستهلكه graph.py واختبار الـrouting أوفلاين (parse + فحص الصلاحية).
+def route_after_self_check(state: AgentState) -> Literal["respond", "not_found"]:
+    return "respond" if state["answerable"] else "not_found"
+
+
+# __all__: اللي بيستهلكه graph.py واختبار الـrouting أوفلاين (parse + فحص الصلاحية + النطاق).
 __all__ = [
     "HISTORY_MAX_MESSAGES",
     "RETRIEVAL_RELEVANCE_THRESHOLD",
+    "SELF_CHECK_TRUSTED_SCORE",
     "check_permission",
     "decide_category",
     "load_history",
+    "needs_self_check",
+    "parse_answerable",
     "parse_decided_category",
     "respond",
     "retrieve",
     "route_after_permission",
     "route_after_retrieve",
+    "route_after_self_check",
+    "self_check",
 ]

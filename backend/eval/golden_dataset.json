@@ -1,0 +1,298 @@
+{
+  "version": 1,
+  "updated": "2026-11-24",
+  "description": "Golden dataset للـretrieval — أسئلة مبنية على المستندات الفعلية في data/raw. الـcategory هنا هي الصح المتوقع (مش قرار الموديل) عشان القياس يعزل الاسترجاع عن التوجيه.",
+  "documents": [
+    { "doc_id": "property-listings", "version": "1.0", "category": "property_listings" },
+    { "doc_id": "payment-policies", "version": "2026.1", "category": "payment_policies" },
+    { "doc_id": "company-info-support", "version": "1.0", "category": "company_info_support" }
+  ],
+  "cases": [
+    {
+      "id": "PL-01",
+      "kind": "answer",
+      "role": "admin",
+      "category": "property_listings",
+      "question": "كام سعر شقة 165 متر في Marina Heights التجمع الخامس؟",
+      "expected": [{ "doc_id": "property-listings", "version": "1.0" }]
+    },
+    {
+      "id": "PL-02",
+      "kind": "answer",
+      "role": "sales",
+      "category": "property_listings",
+      "question": "What's the price of the 3-bedroom apartment in Marina Heights?",
+      "expected": [{ "doc_id": "property-listings", "version": "1.0" }]
+    },
+    {
+      "id": "PL-03",
+      "kind": "answer",
+      "role": "sales",
+      "category": "property_listings",
+      "question": "هل فيلا Mountain View أكتوبر بتشطيب كامل وكم سعرها؟",
+      "expected": [{ "doc_id": "property-listings", "version": "1.0" }]
+    },
+    {
+      "id": "PL-04",
+      "kind": "answer",
+      "role": "admin",
+      "category": "property_listings",
+      "question": "إيه مساحة التوين هاوس في Mountain View October وعدد غرفه؟",
+      "expected": [{ "doc_id": "property-listings", "version": "1.0" }]
+    },
+    {
+      "id": "PL-05",
+      "kind": "answer",
+      "role": "sales",
+      "category": "property_listings",
+      "question": "هل شقة Zed East 120 متر لسه متاحة للبيع؟",
+      "expected": [{ "doc_id": "property-listings", "version": "1.0" }]
+    },
+    {
+      "id": "PL-06",
+      "kind": "answer",
+      "role": "sales",
+      "category": "property_listings",
+      "question": "عايز دوبلكس في الشيخ زايد — المساحة والسعر كام؟",
+      "expected": [{ "doc_id": "property-listings", "version": "1.0" }]
+    },
+    {
+      "id": "PL-07",
+      "kind": "answer",
+      "role": "admin",
+      "category": "property_listings",
+      "question": "Capital Residence في العاصمة الإدارية، إمتى التسليم المتوقع؟",
+      "expected": [{ "doc_id": "property-listings", "version": "1.0" }]
+    },
+    {
+      "id": "PL-08",
+      "kind": "answer",
+      "role": "sales",
+      "category": "property_listings",
+      "question": "فيه شاليه في مراسي الساحل الشمالي وكم سعره وتشطيبه إيه؟",
+      "expected": [{ "doc_id": "property-listings", "version": "1.0" }]
+    },
+
+    {
+      "id": "PP-01",
+      "kind": "answer",
+      "role": "sales",
+      "category": "payment_policies",
+      "question": "إيه نسبة الدفعة المقدمة في Plan A؟",
+      "expected": [{ "doc_id": "payment-policies", "version": "2026.1" }],
+      "note": "الدفعة المقدمة الحالية 10% — بيتقاس إن النسخة الـActive هي اللي بترجع."
+    },
+    {
+      "id": "PP-02",
+      "kind": "answer",
+      "role": "sales",
+      "category": "payment_policies",
+      "question": "كام مدة التقسيط في Plan B؟",
+      "expected": [{ "doc_id": "payment-policies", "version": "2026.1" }],
+      "note": "مدة التقسيط الحالية في Plan B = 6 سنوات."
+    },
+    {
+      "id": "PP-03",
+      "kind": "answer",
+      "role": "admin",
+      "category": "payment_policies",
+      "question": "إيه نسبة خصم الدفع الكاش؟",
+      "expected": [{ "doc_id": "payment-policies", "version": "2026.1" }],
+      "note": "خصم الدفع الكاش الحالي 12%."
+    },
+    {
+      "id": "PP-04",
+      "kind": "answer",
+      "role": "sales",
+      "category": "payment_policies",
+      "question": "رسوم الحجز كام وهل بتترد؟",
+      "expected": [{ "doc_id": "payment-policies", "version": "2026.1" }],
+      "note": "رسوم الحجز الحالية 50,000 جنيه."
+    },
+    {
+      "id": "PP-05",
+      "kind": "answer",
+      "role": "sales",
+      "category": "payment_policies",
+      "question": "لو ألغيت التعاقد بعد شهرين، هيرجعولي كام من المبالغ المدفوعة؟",
+      "expected": [{ "doc_id": "payment-policies", "version": "2026.1" }]
+    },
+    {
+      "id": "PP-06",
+      "kind": "answer",
+      "role": "admin",
+      "category": "payment_policies",
+      "question": "إيه غرامة تأخير القسط؟",
+      "expected": [{ "doc_id": "payment-policies", "version": "2026.1" }],
+      "note": "غرامة التأخير الحالية 1.5% شهريًا بعد 30 يوم."
+    },
+    {
+      "id": "PP-07",
+      "kind": "answer",
+      "role": "sales",
+      "category": "payment_policies",
+      "question": "الوحدات الساحلية زي مراسي، الدفعة المقدمة ومدة التقسيط إيه؟",
+      "expected": [{ "doc_id": "payment-policies", "version": "2026.1" }],
+      "note": "قسم الوحدات الساحلية في ملف خطط السداد الحالي."
+    },
+    {
+      "id": "PP-08",
+      "kind": "answer",
+      "role": "sales",
+      "category": "payment_policies",
+      "question": "الوحدات قيد الإنشاء ليها دفعة مقدمة مختلفة حسب نسبة الإنجاز؟",
+      "expected": [{ "doc_id": "payment-policies", "version": "2026.1" }]
+    },
+
+    {
+      "id": "CI-01",
+      "kind": "answer",
+      "role": "sales",
+      "category": "company_info_support",
+      "question": "الشركة اتأسست سنة كام؟",
+      "expected": [{ "doc_id": "company-info-support", "version": "1.0" }]
+    },
+    {
+      "id": "CI-02",
+      "kind": "answer",
+      "role": "hr",
+      "category": "company_info_support",
+      "question": "إيه رقم الخط الساخن لخدمة الصيانة؟",
+      "expected": [{ "doc_id": "company-info-support", "version": "1.0" }],
+      "note": "حالة صلاحية إيجابية: HR مسموح له بـcompany_info_support."
+    },
+    {
+      "id": "CI-03",
+      "kind": "answer",
+      "role": "hr",
+      "category": "company_info_support",
+      "question": "مواعيد العمل من كام لكام وفي أي أيام؟",
+      "expected": [{ "doc_id": "company-info-support", "version": "1.0" }]
+    },
+    {
+      "id": "CI-04",
+      "kind": "answer",
+      "role": "sales",
+      "category": "company_info_support",
+      "question": "ضمان الأعمال الإنشائية كام سنة؟",
+      "expected": [{ "doc_id": "company-info-support", "version": "1.0" }]
+    },
+    {
+      "id": "CI-05",
+      "kind": "answer",
+      "role": "admin",
+      "category": "company_info_support",
+      "question": "ضمان التشطيبات بيغطي إيه وكام سنة؟",
+      "expected": [{ "doc_id": "company-info-support", "version": "1.0" }]
+    },
+    {
+      "id": "CI-06",
+      "kind": "answer",
+      "role": "sales",
+      "category": "company_info_support",
+      "question": "إزاي أطلب صيانة ومدة زيارة المعاينة قد إيه؟",
+      "expected": [{ "doc_id": "company-info-support", "version": "1.0" }]
+    },
+    {
+      "id": "CI-07",
+      "kind": "answer",
+      "role": "sales",
+      "category": "company_info_support",
+      "question": "هل الشركة بتوفر تمويل عقاري بنفسها؟",
+      "expected": [{ "doc_id": "company-info-support", "version": "1.0" }]
+    },
+    {
+      "id": "CI-08",
+      "kind": "answer",
+      "role": "admin",
+      "category": "company_info_support",
+      "question": "أقدر أزور الوحدة قبل التسليم؟",
+      "expected": [{ "doc_id": "company-info-support", "version": "1.0" }]
+    },
+
+    {
+      "id": "NF-01",
+      "kind": "not_found",
+      "role": "sales",
+      "category": null,
+      "question": "What's the weather forecast for tomorrow in Miami?",
+      "expected": []
+    },
+    {
+      "id": "NF-02",
+      "kind": "not_found",
+      "role": "sales",
+      "category": null,
+      "question": "مين كسب ماتش الأهلي امبارح؟",
+      "expected": []
+    },
+    {
+      "id": "NF-03",
+      "kind": "not_found",
+      "role": "sales",
+      "category": null,
+      "question": "How do I cook pasta carbonara?",
+      "expected": []
+    },
+    {
+      "id": "NF-04",
+      "kind": "not_found",
+      "role": "sales",
+      "category": null,
+      "question": "إيه سعر الذهب النهاردة في مصر؟",
+      "expected": []
+    },
+    {
+      "id": "NF-05",
+      "kind": "not_found",
+      "role": "sales",
+      "category": "property_listings",
+      "question": "Are there any commercial offices or shops for sale in your malls?",
+      "expected": [],
+      "note": "السؤال المسجّل بدرجة 0.6275 — الحالة اللي دفعَت self-check node."
+    },
+    {
+      "id": "NF-06",
+      "kind": "not_found",
+      "role": "sales",
+      "category": "property_listings",
+      "question": "Can I rent or lease an apartment monthly instead of buying it?",
+      "expected": []
+    },
+    {
+      "id": "NF-07",
+      "kind": "not_found",
+      "role": "sales",
+      "category": null,
+      "question": "What's the population of New Cairo?",
+      "expected": []
+    },
+    {
+      "id": "NF-08",
+      "kind": "not_found",
+      "role": "sales",
+      "category": null,
+      "question": "How many employees does Reel Estate have?",
+      "expected": []
+    },
+
+    {
+      "id": "DN-01",
+      "kind": "denied",
+      "role": "hr",
+      "category": "property_listings",
+      "question": "كام سعر شقة Marina Heights؟",
+      "expected": [],
+      "note": "HR ممنوع من property_listings — لازم PermissionDeniedError قبل أي embedding."
+    },
+    {
+      "id": "DN-02",
+      "kind": "denied",
+      "role": "hr",
+      "category": "payment_policies",
+      "question": "إيه نسبة الدفعة المقدمة في Plan A؟",
+      "expected": [],
+      "note": "HR ممنوع من payment_policies."
+    }
+  ]
+}

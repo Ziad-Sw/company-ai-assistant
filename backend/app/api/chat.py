@@ -2,8 +2,9 @@
 POST /chat — سؤال الموظف → agent (LangGraph) → إجابة من OpenRouter بـstreaming (SSE).
 
 الفلو جوه الـgraph (PRD قسم 6): تحديد الـcategory بقرار LLM (agentic) → فحص
-صلاحية deterministic → retrieval بالصلاحيات → إجابة grounded. الـcategory
-بتيجي من الـagent مش من الـrequest — الـclient ملوش كلمة فيها خالص.
+صلاحية deterministic → retrieval بالصلاحيات → self-check إن الـchunks فيها
+إجابة فعلية → إجابة grounded. الـcategory بتيجي من الـagent مش من الـrequest —
+الـclient ملوش كلمة فيها خالص.
 
 بروتوكول الـSSE — الـdata في كل event عبارة عن JSON، عشان الـnewlines جوه النص
 ماتكسرش الـSSE framing:
@@ -20,8 +21,9 @@ POST /chat — سؤال الموظف → agent (LangGraph) → إجابة من O
   بالظبط (من غير الـcategory المقترحة ولا أي تفاصيل داخلية) — فمحادثة جديدة
   على الرفض بترجّع X-Conversation-Id برضه.
 - الرد الجاهز "مش لاقي ده في بيانات الشركة" بيتحفظ برضه بـsources فاضية
-  (رد حقيقي بعد بحث حصل فعلاً)، والـretrieval/الـagent فشل استثناءً = مفيش
-  أي كتابة.
+  (رد حقيقي بعد بحث حصل فعلاً) — سواء الفشل من الـretrieval (مفيش chunks
+  واقعة في النطاق) أو من الـself_check (فيه chunks بس مش فيها إجابة).
+  والـretrieval/الـagent فشل استثناءً = مفيش أي كتابة.
 """
 
 import json
@@ -97,7 +99,10 @@ async def chat(
         conversation_id = await _persist_turn(user, body, assistant_reply=denial_message)
         return _sse_response(conversation_id, [_sse_event("denied", {"message": denial_message})])
 
-    if not state.get("retrieval_ok"):
+    # "فيه إجابة" = الـretrieval لقى chunks **و** الـself-check أكّد إن فيها إجابة.
+    # لو أي شرط منهم وقع، الموظف بياخد نفس الرد الجاهز (PRD نقطة 6).
+    has_grounded_answer = bool(state.get("retrieval_ok")) and state.get("answerable") is True
+    if not has_grounded_answer:
         conversation_id = await _persist_turn(user, body, assistant_reply=NOT_FOUND_MESSAGE)
         return _sse_response(
             conversation_id,
@@ -134,7 +139,8 @@ async def _await_outcome(stream: AsyncGenerator) -> dict | None:
     """
     مرحلة الحسم: بتسحب الـstream لحد ما مصير الطلب يتحسم (denied / مش لاقي /
     فيه إجابة). مافيش tokens جايين قبل كده — respond هو أول من يكتب على الـstream
-    وبييجي بعد الـretrieval، فمافيش حاجة بتضيع من التخطي ده. None = فشل داخلي.
+    وبييجي بعد الـretrieval والـself-check، فمافيش حاجة بتضيع من التخطي ده.
+    None = فشل داخلي.
     """
     state: dict = {}
     try:
@@ -142,7 +148,10 @@ async def _await_outcome(stream: AsyncGenerator) -> dict | None:
             if mode != "values":
                 continue
             state = chunk
-            if chunk.get("retrieval_ok"):
+            # بنكمل لحد ما يتحسم إن فيه **إجابة فعلية**: retrieval_ok لوحده مش
+            # كفاية، لأن self_check ممكن يقرر إن مفيش إجابة والـgraph يخلص من غير
+            # ولا token. لو وقفنا عند retrieval_ok كان الرد طلع فاضي للموظف.
+            if chunk.get("retrieval_ok") and chunk.get("answerable"):
                 break  # فيه إجابة جاية — باقي الـstream (tokens) للـresponse تحت
     except Exception:
         logger.exception("Agent failed before retrieval outcome (role=%s)", state.get("role"))

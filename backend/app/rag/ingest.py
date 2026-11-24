@@ -9,15 +9,22 @@
 
 الـidempotency: مستند بنفس doc_id وversion مش بيتكرر (upsert)، والـchunks
 القديمة بتاعته بتتمسح وتتكتب من جديد.
+
+**ضمان نسخة واحدة Active (PRD قسم 7):** الصف بيتعمل `processing`، وبيتفعّل
+بعد نجاح المعالجة الكاملة بس عبر `activate_document_version` (اللي بتعطّل
+النسخ القديمة في نفس الـtransaction). فشل المعالجة = الصف `failed` ومفيش تفعيل
+خالص — النسخة القديمة تفضل Active.
 """
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+from uuid import UUID
 
 from dotenv import load_dotenv
 
+from app.db import document_store
 from app.db.supabase_client import get_supabase
 from app.rag.pipeline import (
     ALL_CATEGORIES,
@@ -62,7 +69,10 @@ def upsert_document(sb, parsed, source_path: str) -> str:
                 "version": parsed.version,
                 "language": parsed.language,
                 "source_path": source_path,
-                "status": "active",
+                # بيبدأ processing وبيتفعّل بعد نجاح المعالجة الكاملة بس — عشان
+                # مايبقاش فيه نسختين Active لنفس المستند لو المعالجة فشلت
+                # (PRD قسم 7: نسخة Active واحدة في أي لحظة).
+                "status": "processing",
             }
         )
         .execute()
@@ -85,7 +95,14 @@ def ingest_file(sb, path: Path) -> None:
         return
 
     document_id = upsert_document(sb, parsed, source_path=str(path.relative_to(PROJECT_ROOT)))
-    chunks_count = process_document(sb, document_id, parsed.category, parsed.body)
+    try:
+        chunks_count = process_document(sb, document_id, parsed.category, parsed.body)
+    except Exception:
+        # فشل المعالجة: الصف يعلّم failed ومفيش تفعيل خالص، فالنسخة القديمة
+        # (لو موجودة) تفضل Active زي ما هي (PRD قسم 7).
+        document_store.set_document_status(UUID(document_id), "failed")
+        raise
+    document_store.activate_document_version(UUID(document_id))
     print(f"📄 {path.name} ({parsed.version}) → ✅ {chunks_count} chunk اتخزّنوا")
 
 
@@ -97,9 +114,17 @@ def main() -> None:
         sys.exit(1)
 
     print(f"لقيت {len(files)} ملف. بدء الـingestion...\n")
+    failures = 0
     for path in files:
-        ingest_file(sb, path)
+        try:
+            ingest_file(sb, path)
+        except Exception as exc:  # noqa: BLE001 — ملف فاشل مايوقفش الباقي
+            failures += 1
+            print(f"❌ {path.name}: {exc}")
 
+    if failures:
+        print(f"\n⚠️  خلص الـingestion بـ{failures} ملف فاشل — نسخهم القديمة فضلت Active.")
+        sys.exit(1)
     print("\n✅ خلص الـingestion.")
 
 

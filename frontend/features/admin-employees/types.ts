@@ -33,7 +33,22 @@ export type EmployeeUpdate = {
   role?: EmployeeRole;
 };
 
-/** الاسم لازم ASCII إنجليزي — الـbackend بيرفض غيره (400) قبل توليد الإيميل. */
+/** سجل العمليات على الموظف — مطابق لـbackend/app/db/audit_store.py (AuditEntry). */
+export type EmployeeAuditEntry = {
+  id: string;
+  actor_id: string | null;
+  actor_name: string | null;
+  action: "add_employee" | "edit_employee" | "reset_password" | "delete_employee";
+  target_type: "employee";
+  target_id: string;
+  created_at: string;
+};
+
+/**
+ * الاسم لازم ASCII إنجليزي — الـbackend بيرفض غيره (400) قبل توليد الإيميل.
+ * وحرف/رقم واحد على الأقل لازم: اسم زي "..." بيعدي الـASCII لكن مابيسيبش
+ * local-part للإيميل، فالسيرفر بيرفضه برسالة "حروف إنجليزية" مضللة.
+ */
 export function isEnglishName(value: string): boolean {
-  return /^[\x20-\x7E]+$/.test(value);
+  return /^[\x20-\x7E]+$/.test(value) && /[A-Za-z0-9]/.test(value);
 }

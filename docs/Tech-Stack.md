@@ -34,7 +34,7 @@
 - `GET /admin/documents` — قائمة كل المستندات، مع فلترة بالـcategory والبحث بالاسم
 - `POST /admin/documents` — رفع مستند جديد (Admin فقط)
 - `PATCH /admin/documents/{id}` — تعديل category / تعطيل (Inactive) / تفعيل
-- `POST /admin/documents/{id}/replace` — استبدال بنسخة جديدة (version جديد، القديم يتحفظ)
+- `POST /admin/documents/{id}/replace` — استبدال بنسخة جديدة (version جديد، القديم يتحفظ في السجل ويتحول Inactive تلقائياً بمجرد نجاح المعالجة بالكامل — راجع §3)
 - `POST /admin/documents/{id}/reprocess` — إعادة extract/chunk/embed
 - `DELETE /admin/documents/{id}` — حذف نهائي
 - `GET /admin/documents/{id}/audit` — سجل من عدّل/رفع/حذف وإمتى
@@ -55,10 +55,10 @@
 
 | الجدول | المحتوى |
 |---|---|
-| `profiles` | user_id، role (sales/hr/admin)، full_name، email |
+| `profiles` | id (uuid، PK، references `auth.users(id)`)، role (sales/hr/admin)، full_name، created_at — الإيميل مش عمود هنا، بييجي من `auth.users` وبيتدمج في طبقة التطبيق وقت الحاجة |
 | `conversations` | id، user_id، title، created_at |
 | `messages` | id، conversation_id، role (user/assistant)، content، created_at |
-| `documents` | id، title، category، access roles المسموحة، version، status (Active/Inactive/Processing/Failed)، uploaded_by، created_at |
+| `documents` | id، doc_id، title، category، access roles المسموحة، version، status (Active/Inactive/Processing/Failed)، uploaded_by، created_at |
 | `chunks` | id، document_id، content، embedding (vector)، metadata (jsonb: category, section, page) |
 | `eval_runs` | id، golden_question، expected_source، actual_answer، score، created_at |
 | `audit_logs` | id، actor_id (مين عمل العملية)، action (upload/edit/replace/deactivate/delete/reprocess لـdocuments، أو add/edit/reset-password/delete لـemployees)، target_type (document/employee)، target_id، created_at |
@@ -74,6 +74,11 @@
 **طبقتين حماية للصلاحيات:** (1) فحص deterministic داخل الـLangGraph node قبل تنفيذ أي tool، (2) Row Level Security (RLS) في Postgres نفسه — حتى لو حصل bug في الكود، الداتابيز ترفض البيانات مش مصرح بيها.
 
 **حماية إضافية على جدول `profiles`:** قبل أي `DELETE` أو `UPDATE` لـ`role` على موظف من نوع `admin`، لازم فحص deterministic (مش قرار LLM) إن عدد الـadmins المتبقيين بعد العملية ≥ 1 — وإلا العملية تترفض على مستوى الـAPI قبل ما توصل للداتابيز أصلاً.
+
+**ضمان: نسخة واحدة Active فقط لكل مستند (`doc_id`)، في أي لحظة — زي بالظبط فلسفة الحماية المزدوجة فوق، بس على نسخ المستندات مش الصلاحيات:**
+- **(1) قيد على مستوى الداتابيز نفسها:** partial unique index على `documents(doc_id) WHERE status = 'active'` — بيمنع بنيوياً وجود صفين Active لنفس الـ`doc_id` في نفس الوقت، حتى لو حصل bug في كود التطبيق أو حد عدّل في الداتابيز يدوي.
+- **(2) فحص deterministic في كود التطبيق:** كل مسار بيفعّل نسخة جديدة لمستند (الـseed/ingest، الرفع الجديد، `POST /admin/documents/{id}/replace`، `reprocess`، وتفعيل نسخة من الـ`PATCH`) بيمر من **دالة واحدة مشتركة** (`activate_document_version`) بتعطّل باقي النسخ وتفعّل الجديدة **في transaction واحدة** (التعطيل الأول لأن الـpartial unique index بيتفحص مع كل statement) — بس **بعد نجاح المعالجة الكاملة (Extracting → Chunking → Embedding) مش قبلها**. لو فشلت المعالجة في أي خطوة، مفيش نداء خالص والنسخة القديمة تفضل (أو ترجع) Active، عشان الموظفين ميتقطعش عنهم مصدر المعلومة لحظة واحدة.
+- السلوك المنتج (المستخدم-facing) كامل موثّق في `PRD.md` قسم 7 و10.5 — الملف ده بيوثّق بس الآلية التقنية اللي بتفرضه.
 
 ## 4. LLM & Embeddings
 
@@ -93,6 +98,8 @@
 
 **الـTool الأساسي:** `search_knowledge_base(query, category)` — الـagent هو اللي بيختار الـcategory المناسبة بناءً على فهمه لسؤال الموظف. ده اللي بيحوّل المشروع من RAG عادي لـAgentic فعلي.
 
+الـretrieval مبنيش على افتراض إن قاعدة البيانات دايماً نضيفة — ضمان النسخة الواحدة Active (§3) هو اللي بيضمن إن `search_knowledge_base` مش هيرجع غير من مصدر واحد موثوق لكل مستند، من غير ما يحتاج منطق فلترة إضافي في طبقة الاسترجاع نفسها.
+
 **منطق الفلو المختصر:**
 ```
 سؤال → الـagent يحدد category (قرار agentic)
@@ -105,7 +112,7 @@
 
 - **Supabase Auth** — JWT-based
 - **مفيش Sign-up عام** — الموظف ميعملش حساب لنفسه
-- **Admin بس يقدر يضيف موظفين**: يكتب الاسم + الـrole، النظام يولّد الإيميل تلقائي (`الاسم@reelestate.demo` — دومين وهمي، مش gmail.com، مع رقم تسلسلي عند تكرار الاسم) وpassword مؤقت، بيتعرض مرة واحدة بس بعد الإنشاء
+- **Admin بس يقدر يضيف موظفين**: يكتب الاسم بالإنجليزي + الـrole، النظام يولّد الإيميل تلقائي (`الاسم@reelestate.demo` — دومين وهمي، مش gmail.com، مع رقم تسلسلي عند تكرار الاسم) وpassword مؤقت، بيتعرض مرة واحدة بس بعد الإنشاء
 - **إدارة كاملة لدورة حياة الموظف**: الـAdmin يقدر كمان يعدّل (اسم/role)، يعمل reset password، ويحذف أي موظف — تفاصيل الفلو الكامل في `PRD.md` قسم 10.6
 - **حماية آخر Admin**: عملية `DELETE` على موظف Admin ترفض لو هو آخر حساب Admin متبقي في النظام (فحص deterministic قبل التنفيذ، مش قرار LLM)
 - **3 حسابات Demo جاهزة** (seeded من Phase 0): Sales، HR، Admin — موثّقة في `docs/demo-accounts.md`
@@ -179,7 +186,7 @@ company-ai-assistant/
 
 | Skill | يتفعّل إمتى | على إيه بالظبط |
 |---|---|---|
-| **Code Security** | **إلزامي** مع أي كود بيتعامل مع: user input، authentication، database queries، file operations، network requests، أو infrastructure config | خصوصاً: الـauth flow (login، JWT verification)، أي endpoint بيستقبل بيانات من المستخدم، أي SQL/ORM query، الـRLS policies، فحص آخر Admin |
+| **Code Security** | **إلزامي** مع أي كود بيتعامل مع: user input، authentication، database queries، file operations، network requests، أو infrastructure config | خصوصاً: الـauth flow (login، JWT verification)، أي endpoint بيستقبل بيانات من المستخدم، أي SQL/ORM query، الـRLS policies، فحص آخر Admin، وفحص ضمان النسخة الواحدة Active (§3) |
 | **Clean Code Guard** | بعد ما يتكتب/يتعدّل/يتريفاكتور أي كود production، **قبل** ما يتعرض أو يتعمله commit | كل كود Python (backend) وTypeScript (frontend) — Clean Code، SOLID، DRY، KISS، YAGNI |
 | **Test Guard** | بعد ما تتكتب/تتعدّل أي tests، **قبل** commit | pytest للـbackend، Jest/Vitest للـfrontend |
 | **Code Review** | وضع مراجعة عام — يُستخدم بدل التعديل المباشر لما المطلوب "مراجعة" مش "تنفيذ" | أي مرحلة فيها مراجعة كود قبل الدمج |

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
+import { useAuthStore } from "@/store/authStore";
 
 import {
   EMPLOYEE_ROLES,
@@ -31,9 +32,16 @@ export function EmployeeEditModal({
   onSubmit: (payload: { full_name: string; role: EmployeeRole }) => Promise<void>;
 }) {
   const t = useTranslations("adminEmployees");
+  const currentUserId = useAuthStore((state) => state.session?.userId ?? null);
   const [fullName, setFullName] = useState(employee.full_name);
   const [role, setRole] = useState<EmployeeRole>(employee.role);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  // تحذير قبل ما الأدمن يشيل صلاحية الأدمن من نفسه: التعديل مسموح (لو فيه
+  // admin تاني) لكنه بيسري فوراً على الجلسة المفتوحة — الـrole بيتقرا من
+  // profiles في كل request، فالواجهة هتبقى stale لحد أول نداء إداري.
+  const losesOwnAdminAccess =
+    employee.id === currentUserId && employee.role === "admin" && role !== "admin";
 
   const roleOptions = EMPLOYEE_ROLES.map((value) => ({
     value,
@@ -101,6 +109,15 @@ export function EmployeeEditModal({
             disabled={saving}
           />
         </div>
+
+        {losesOwnAdminAccess ? (
+          <p
+            role="status"
+            className="rounded-[var(--radius-md)] border border-warning bg-warning-subtle px-3 py-2 text-sm text-foreground"
+          >
+            {t("editModal.selfDemotionWarning")}
+          </p>
+        ) : null}
 
         {validationError ? (
           <p role="alert" className="text-sm text-error">{validationError}</p>

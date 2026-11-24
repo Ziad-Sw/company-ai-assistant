@@ -136,26 +136,29 @@ def _assert_not_processing(document: document_store.DocumentSummary) -> None:
 
 # ─── Background tasks — sync (threadpool) بيقروا/يكتبوا الداتابيز والـGemini ──
 
-def _run_processing(document_id: UUID, category: str, body: str) -> None:
-    """معالجة نسخة واحدة: chunk → embed → استبدال chunks → active. أي فشل = failed."""
+def _process_and_activate(
+    document_id: UUID, category: str, body: str, *, failure_status: str = "failed"
+) -> None:
+    """المسار الوحيد للمعالجة والتفعيل — بيخدم الرفع والاستبدال وإعادة المعالجة.
+
+    التفعيل بعد **نجاح المعالجة كلها** بس (extract → chunk → embed)، وأي فشل =
+    مفيش تفعيل، فالنسخة القديمة تفضل Active (PRD قسم 7).
+
+    `failure_status`: الحالة اللي الصف يرجع لها لو المعالجة فشلت. الرفع/الاستبدال
+    بيسيبوا الافتراضي `failed` (صف جديد مالوش نسخة قديمة يتحمي)، لكن إعادة
+    المعالجة بتشتغل على **نفس الصف**: لو كان Active واتحوّل processing، رجوعه
+    لـfailed كان هيسيب المستند من غير أي نسخة Active خالص — فبترجّعه لحالته السابقة.
+
+    مسار واحد مقصود بدل نسخة لكل endpoint: أي مسار تفعيل جديد بيمر من هنا،
+    فمستحيل مسار ينسى تعطيل القديمة أو يفعّل قبل ما المعالجة تنجح — وده بالظبط
+    الباج اللي القياس كشفه (الـseed والرفع الجديد ماكانوش بيعطّلوا خالص).
+    """
     try:
         process_document(get_supabase(), document_id, category, body)
-        document_store.set_document_status(document_id, "active")
+        document_store.activate_document_version(document_id)
     except Exception:  # noqa: BLE001 — كل فشل لوجيكي لازم يرجّع الصف من processing
-        logger.exception("المعالجة فشلت للمستند %s", document_id)
-        document_store.set_document_status(document_id, "failed")
-
-
-def _run_replace_processing(new_document_id: UUID, doc_id: str, category: str, body: str) -> None:
-    """معالجة نسخة استبدال — النجاح بس بيفعّل deactivation للنسخ القديمة؛
-    الفشل بيسيب النسخة القديمة active (المستند مش بيضيع بسبب معالجة جديد)."""
-    try:
-        process_document(get_supabase(), new_document_id, category, body)
-        document_store.set_document_status(new_document_id, "active")
-        document_store.deactivate_other_versions(doc_id, keep_document_id=new_document_id)
-    except Exception:  # noqa: BLE001 — نفس مبدأ _run_processing
-        logger.exception("معالجة الاستبدال فشلت للنسخة الجديدة %s", new_document_id)
-        document_store.set_document_status(new_document_id, "failed")
+        logger.exception("معالجة المستند فشلت %s", document_id)
+        document_store.set_document_status(document_id, failure_status)
 
 
 # ─── Endpoints ───────────────────────────────────────────────────────────────
@@ -204,7 +207,7 @@ def upload_document(
     path = storage_path(parsed.doc_id, parsed.version, file.filename or "")
     try:
         # الرفع قبل إنشاء الصف: لو الـStorage فشل مفيش صف processing عايش بلا ملف.
-        upload_document_file(get_supabase(), path, raw_bytes)
+        upload_document_file(get_supabase(), path, prepared.raw_bytes)
     except StorageException as exc:
         logger.exception("رفع الملف للـStorage فشل: %s", path)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=_STORAGE_FAILED_MESSAGE) from exc
@@ -219,7 +222,7 @@ def upload_document(
         uploaded_by=admin.user_id,
     )
     audit_store.record_audit(admin.user_id, "upload", "document", document_id)
-    background_tasks.add_task(_run_processing, document_id, category, parsed.body)
+    background_tasks.add_task(_process_and_activate, document_id, category, parsed.body)
 
     summary = document_store.find_document(document_id)
     if summary is None:  # pragma: no cover — الصف اتعمل في نفس الـrequest
@@ -261,7 +264,12 @@ def patch_document(
         audit_store.record_audit(admin.user_id, "edit", "document", document_id)
 
     if patch.status and patch.status != document.status:
-        document_store.set_document_status(document_id, patch.status)
+        if patch.status == "active":
+            # نفس دالة التفعيل المشتركة — بتعطّل أي نسخة Active تانية لنفس المستند
+            # في نفس الـtransaction، بدل ما الـunique index يرفض الـUPDATE بـ500.
+            document_store.activate_document_version(document_id)
+        else:
+            document_store.set_document_status(document_id, patch.status)
         action = "activate" if patch.status == "active" else "deactivate"
         audit_store.record_audit(admin.user_id, action, "document", document_id)
 
@@ -301,7 +309,7 @@ def _create_replacement_version(
         uploaded_by=admin.user_id,
     )
     audit_store.record_audit(admin.user_id, "replace", "document", target.id)
-    background_tasks.add_task(_run_replace_processing, new_id, target.doc_id, category, prepared.parsed.body)
+    background_tasks.add_task(_process_and_activate, new_id, category, prepared.parsed.body)
 
     summary = document_store.find_document(new_id)
     if summary is None:  # pragma: no cover — الصف اتعمل للتو في نفس الـrequest
@@ -372,9 +380,19 @@ def reprocess_document(
     except (UnsupportedFormatError, ExtractionError, MissingFrontmatterError, EmptyDocumentError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
+    # إعادة المعالجة بتشتغل على نفس الصف — لو ده كان Active وفشلت المعالجة،
+    # رجوعه لـfailed كان هيسيب المستند من غير أي نسخة Active (أسوأ من تضارب
+    # النسخ). بنحفظ حالته السابقة ونرجّعها في مسار الفشل؛ النجاح بيفعّله عادي.
+    previous_status = document.status
     document_store.set_document_status(document_id, "processing")
     audit_store.record_audit(admin.user_id, "reprocess", "document", document_id)
-    background_tasks.add_task(_run_processing, document_id, document.category, parsed.body)
+    background_tasks.add_task(
+        _process_and_activate,
+        document_id,
+        document.category,
+        parsed.body,
+        failure_status=previous_status,
+    )
 
     summary = document_store.find_document(document_id)
     if summary is None:  # pragma: no cover — الصف مش بيتمسح في المسار ده

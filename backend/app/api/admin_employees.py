@@ -12,6 +12,7 @@ Endpoints إدارة الموظفين (Phase 3 — PRD 10.6) — للـadmin ب�
   من profiles. في guard deterministic على آخر Admin (Tech-Stack.md قسم 3).
 - POST /reset-password: password مؤقت جديد عبر admin API، بيتعرض مرة واحدة.
 - DELETE: حذف نهائي — guard آخر Admin، والسجل بيتكتب قبل الحذف في نفس الـtransaction.
+- GET /{id}/audit: سجل العمليات على الموظف (PRD 10.6-و) — لسه شغال بعد حذفه.
 
 الفشل بعد إنشاء حساب الـAuth (مثلاً insert الـprofile) بيمسح حساب الـAuth
 تاني (compensating delete) — مفيش حسابات يتيمة من غير profile.
@@ -45,12 +46,16 @@ EMAIL_DOMAIN = "reelestate.demo"
 # أقصى عدد محاولات لتوليد إيميل فريد — نظرياً سقف حماية من loop لا نهائي.
 _MAX_EMAIL_SUFFIX_ATTEMPTS = 50
 
+# حد الـlocal-part في RFC 5322 (قبل @) — اسم أطول من كده بيعمل إيميل GoTrue بيرفضه.
+_EMAIL_LOCAL_MAX_LEN = 64
+
 _AUTH_FAILED_MESSAGE = "فشل إنشاء حساب الـAuth — جرب تاني."
 _PROFILE_FAILED_MESSAGE = "اتعمل حساب الـAuth بس فشل ربطه بصف الموظف — التغييرات اترجعت، جرب تاني."
 _NOT_FOUND_MESSAGE = "الموظف ده مش موجود."
 _LAST_ADMIN_MESSAGE = "لازم يفضل Admin واحد على الأقل في النظام."
 _RESET_FAILED_MESSAGE = "فشل تعيين الباسورد المؤقت — جرب تاني."
 _ENGLISH_NAME_MESSAGE = "الاسم لازم يكون بحروف إنجليزية بس — الإيميل بيتولّد من الاسم ده."
+_NAME_TOO_LONG_MESSAGE = "الاسم طويل جدًا للإيميل — جرّب اسم أقصر (الحد 64 حرف قبل @)."
 _EMAIL_GENERATION_FAILED_MESSAGE = "مش قادرين نولّد إيميل فريد للموظف ده — جرب اسم تاني."
 
 # الأدوار المسموحة (CHECK constraint في schema.sql) — مصدر واحد للـtype alias.
@@ -138,10 +143,16 @@ def _email_map(sb: Client) -> dict[UUID, str]:
 
 
 def _email_local_from_full_name(full_name: str) -> str:
-    """الاسم الإنجليزي → local-part: lowercase، الكلمات بنقطة، وبعدين أي حاجة
-    مش [a-z0-9.] بتتشال (مسافات زيادة، فواصل، إلخ)."""
+    """الاسم الإنجليزي → local-part صالح للإيميل.
+
+    lowercase، الكلمات بينهم نقطة، وأي حاجة مش [a-z0-9.] بتتشال. النقط المتكررة
+    والطرفية بتتشال كمان: «Ahmed . Ali» → `ahmed.ali` (مش `ahmed...ali`)،
+    و«Ahmed.» → `ahmed` (مش `ahmed.`) — الاتنين invalid حسب RFC 5322 وGoTrue
+    بيرفضهم، فكان الموظف بياخد 502 مضلل بدل إيميل شغال.
+    """
     joined = ".".join(full_name.lower().split())
-    return re.sub(r"[^a-z0-9.]", "", joined)
+    cleaned = re.sub(r"[^a-z0-9.]", "", joined)
+    return re.sub(r"\.{2,}", ".", cleaned).strip(".")
 
 
 def generate_employee_email(full_name: str) -> str:
@@ -155,14 +166,15 @@ def _taken_employee_emails(sb: Client) -> set[str]:
 
 def _validated_full_name(full_name: str) -> str:
     stripped = full_name.strip()
+    local = _email_local_from_full_name(stripped)
     # ASCII مطبوع بس (مفيش control chars) ولازم يطلع local-part غير فاضي —
     # وإلا الإيميل بيبقى "@reelestate.demo".
-    if (
-        not stripped.isascii()
-        or not stripped.isprintable()
-        or not _email_local_from_full_name(stripped)
-    ):
+    if not stripped.isascii() or not stripped.isprintable() or not local:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_ENGLISH_NAME_MESSAGE)
+    if len(local) > _EMAIL_LOCAL_MAX_LEN:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=_NAME_TOO_LONG_MESSAGE
+        )
     return stripped
 
 
@@ -309,17 +321,17 @@ def create_employee(
     user, email, temp_password = _create_auth_user_for_name(sb, full_name)
 
     try:
-        sb.table("profiles").insert(
-            {"id": str(user.id), "role": payload.role, "full_name": full_name}
-        ).execute()
+        # صف الـprofile وسطر الـaudit في transaction واحدة: مش ممكن يبقى فيه
+        # موظف موجود من غير سطر سجل (كان قبل كده بياخد 500 والموظف بيفضل موجود).
+        employee_store.create_employee_profile(
+            user.id, full_name=full_name, role=payload.role, actor_id=admin.user_id
+        )
     except Exception as exc:  # noqa: BLE001 — أي فشل ربط = رجوع كامل (مسح حساب الـAuth)
         logger.exception("ربط الـprofile فشل للموظف الجديد %s", user.id)
         _auth_user_deleted_or_raise(sb, user.id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=_PROFILE_FAILED_MESSAGE
         ) from exc
-
-    audit_store.record_audit(admin.user_id, "add_employee", "employee", user.id)
 
     # الـpassword المؤقت بيترجع هنا مرة واحدة — مش بيتسجل في اللوج ولا في أي جدول.
     return EmployeeCredentials(
@@ -395,4 +407,21 @@ def delete_employee_endpoint(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_LAST_ADMIN_MESSAGE) from exc
 
     _delete_auth_user_best_effort(get_supabase(), employee_id)
+
+
+@router.get("/{employee_id}/audit", response_model=list[audit_store.AuditEntry])
+def get_employee_audit(
+    admin: Annotated[AuthenticatedUser, Depends(require_admin)],
+    employee_id: UUID,
+) -> list[audit_store.AuditEntry]:
+    """سجل العمليات على الموظف (PRD 10.6-و) — مين عمل إيه وإمتى.
+
+    زي سجل المستند: شغال حتى بعد حذف الموظف (الـaudit بيتكتب قبل الحذف
+    وtarget_id من غير FK). موظف مش موجود + مفيش سجل = 404، موظف متمسح +
+    سجل موجود = 200.
+    """
+    entries = audit_store.list_target_audit("employee", employee_id)
+    if employee_store.find_employee(employee_id) is None and not entries:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND_MESSAGE)
+    return entries
 

@@ -244,7 +244,7 @@ def main() -> int:
         "/admin/documents",
         headers=admin_headers,
         files={"file": ("handbook.txt", "النسخة الأولى".encode(), "text/plain")},
-        data={"category": "company_info"},
+        data={"category": "company_info_support"},
     )
     _report("رفع txt هوية تلقائية → 201", response.status_code == 201, response.text)
     if response.status_code == 201:
@@ -255,7 +255,7 @@ def main() -> int:
             "/admin/documents",
             headers=admin_headers,
             files={"file": ("handbook (1).txt", "النسخة المحدثة".encode(), "text/plain")},
-            data={"category": "company_info"},
+            data={"category": "company_info_support"},
         )
         _report("رفع txt محدّث (بلاحقة (1)) → 201 auto-replace", response.status_code == 201, response.text)
         if response.status_code == 201:

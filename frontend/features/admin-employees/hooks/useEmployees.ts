@@ -2,7 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { createEmployee, listEmployees, updateEmployee } from "../api/employees";
+import {
+  createEmployee,
+  deleteEmployee,
+  listEmployees,
+  resetEmployeePassword,
+  updateEmployee,
+} from "../api/employees";
 import type {
   EmployeeCreate,
   EmployeeCredentials,
@@ -14,10 +20,15 @@ import type {
 const SEARCH_DEBOUNCE_MS = 400;
 
 /**
- * حالة شاشة الموظفين: القايمة + فلتر الـrole + البحث + الإضافة/التعديل.
+ * حالة شاشة الموظفين: القايمة + فلتر الـrole + البحث + الإضافة/التعديل/الحذف/
+ * إعادة الباسورد.
  * الـloading مشتق من employees === null (نمط useModels/useDocuments)، والجلب
  * الأولي والفلترة في effect بـpromise callback بس (مفيش setState متزامن).
  * البحث بيتأجل بـdebounce، والـrole بيرفرش فوراً.
+ *
+ * الأخطاء هنا نوعين: actionError (banner الشاشة) للإضافة/التعديل اللي المودال
+ * بيفضل مفتوح فيها للتصحيح، ورمي الخطأ للكولر في الحذف/إعادة الباسورد عشان
+ * مودال التأكيد يعرض السبب جوه (زي رفض حذف آخر Admin) من غير ما يقفل.
  */
 export function useEmployees() {
   // null = جاري التحميل الأولي — مش نفس القايمة الفاضية بعد الفشل
@@ -29,6 +40,8 @@ export function useEmployees() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [isAdding, setIsAdding] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
 
   const fetchList = useCallback(
     () => listEmployees(role, search),
@@ -120,6 +133,33 @@ export function useEmployees() {
     [refreshSilently]
   );
 
+  /** حذف نهائي — الخطأ (زي رفض حذف آخر Admin) بيترمي للكولر يتعرض في مودال التأكيد. */
+  const remove = useCallback(
+    async (employeeId: string): Promise<void> => {
+      setIsDeleting(true);
+      try {
+        await deleteEmployee(employeeId);
+        await refreshSilently();
+      } finally {
+        setIsDeleting(false);
+      }
+    },
+    [refreshSilently]
+  );
+
+  /** إعادة تعيين الباسورد — بيرجّع الكريدنشيالز الجديدة، والخطأ بيترمي للكولر. */
+  const resetPassword = useCallback(
+    async (employeeId: string): Promise<EmployeeCredentials> => {
+      setIsResetting(true);
+      try {
+        return await resetEmployeePassword(employeeId);
+      } finally {
+        setIsResetting(false);
+      }
+    },
+    []
+  );
+
   return {
     employees: employees ?? [],
     isLoading: employees === null,
@@ -133,8 +173,12 @@ export function useEmployees() {
     clearActionError: () => setActionError(null),
     isAdding,
     isSaving,
+    isDeleting,
+    isResetting,
     add,
     update,
+    remove,
+    resetPassword,
   };
 }
 

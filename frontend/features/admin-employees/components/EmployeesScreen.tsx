@@ -5,26 +5,36 @@ import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/Button";
 import { PlusIcon } from "@/components/ui/icons";
+import { supabase } from "@/features/auth/api/supabase";
+import { useAuthStore } from "@/store/authStore";
 
 import { AddEmployeeModal } from "./AddEmployeeModal";
+import { AuditLogPanel } from "./AuditLogPanel";
 import { CredentialsModal } from "./CredentialsModal";
+import { DeleteEmployeeConfirm } from "./DeleteEmployeeConfirm";
 import { EmployeeEditModal } from "./EmployeeEditModal";
 import { EmployeeFilters } from "./EmployeeFilters";
 import { EmployeeTable } from "./EmployeeTable";
+import { ResetPasswordModal } from "./ResetPasswordModal";
 import { useEmployees } from "../hooks/useEmployees";
 import type { EmployeeCredentials, EmployeeSummary } from "../types";
 
 /**
  * شاشة إدارة الموظفين كاملة (PRD 10.6): فلترة بالدور + بحث بالاسم/الإيميل +
- * إضافة موظف بكريدنشيالز مؤقتة بتتعرض مرة واحدة + تعديل الاسم/الدور.
+ * إضافة بكريدنشيالز مؤقتة بتتعرض مرة واحدة + تعديل الاسم/الدور + إعادة تعيين
+ * الباسورد + حذف نهائي بتأكيد + سجل عمليات لكل موظف.
  * الـtranslation namespace الوحيد: adminEmployees.
  */
 export function EmployeesScreen() {
   const t = useTranslations("adminEmployees");
   const controller = useEmployees();
+  const currentUserId = useAuthStore((state) => state.session?.userId ?? null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [credentials, setCredentials] = useState<EmployeeCredentials | null>(null);
   const [editing, setEditing] = useState<EmployeeSummary | null>(null);
+  const [deleting, setDeleting] = useState<EmployeeSummary | null>(null);
+  const [resetting, setResetting] = useState<EmployeeSummary | null>(null);
+  const [auditTarget, setAuditTarget] = useState<EmployeeSummary | null>(null);
 
   const hasFilters = Boolean(controller.role || controller.searchInput);
 
@@ -79,7 +89,13 @@ export function EmployeesScreen() {
       ) : controller.isLoading ? (
         <p className="text-sm text-muted">{t("loading")}</p>
       ) : (
-        <EmployeeTable employees={controller.employees} onEdit={setEditing} />
+        <EmployeeTable
+          employees={controller.employees}
+          onEdit={setEditing}
+          onResetPassword={setResetting}
+          onAudit={setAuditTarget}
+          onDelete={setDeleting}
+        />
       )}
 
       {showAddModal ? (
@@ -104,6 +120,41 @@ export function EmployeesScreen() {
             setEditing(null);
           }}
         />
+      ) : null}
+
+      {resetting ? (
+        <ResetPasswordModal
+          employee={resetting}
+          resetting={controller.isResetting}
+          onClose={() => setResetting(null)}
+          onConfirm={async (employeeId) => {
+            const regenerated = await controller.resetPassword(employeeId);
+            setResetting(null);
+            setCredentials(regenerated);
+          }}
+        />
+      ) : null}
+
+      {deleting ? (
+        <DeleteEmployeeConfirm
+          employee={deleting}
+          deleting={controller.isDeleting}
+          onClose={() => setDeleting(null)}
+          onConfirm={async (employeeId) => {
+            await controller.remove(employeeId);
+            setDeleting(null);
+            if (employeeId === currentUserId) {
+              // الأدمن حذف نفسه: الـprofile راح فكل نداء بقى 403 — بنسجّل خروج
+              // فوراً بدل ما يفضل على شاشة ميتة (الـguard بيوديه للـlogin).
+              useAuthStore.getState().clear();
+              void supabase.auth.signOut();
+            }
+          }}
+        />
+      ) : null}
+
+      {auditTarget ? (
+        <AuditLogPanel employee={auditTarget} onClose={() => setAuditTarget(null)} />
       ) : null}
 
       {credentials ? (

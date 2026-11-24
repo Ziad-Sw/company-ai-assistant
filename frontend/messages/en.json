@@ -207,7 +207,10 @@
       "admin": "Admin"
     },
     "actions": {
-      "edit": "Edit"
+      "edit": "Edit",
+      "resetPassword": "Reset password",
+      "audit": "Activity log",
+      "delete": "Delete"
     },
     "roleDescriptions": {
       "sales": "Answers questions about properties and payment plans",
@@ -231,6 +234,7 @@
     "editModal": {
       "title": "Edit employee",
       "emailNote": "Changing the name doesn't change the sign-in email.",
+      "selfDemotionWarning": "This is your own account — saving removes your admin access from this session immediately. Another admin must remain in the system for this change to go through.",
       "submit": "Save changes"
     },
     "credentialsModal": {
@@ -242,6 +246,36 @@
       "copy": "Copy",
       "copied": "Copied",
       "done": "Done"
+    },
+    "resetPasswordModal": {
+      "title": "Reset password",
+      "body": "We'll generate a new temporary password for {name}.",
+      "detail": "The email stays the same — only the password changes. The new password is shown once, so copy it and send it to them.",
+      "warning": "The old password stops working immediately. They'll use the new one at their next sign-in.",
+      "confirm": "Generate new password",
+      "cancel": "Cancel"
+    },
+    "deleteModal": {
+      "title": "Delete employee",
+      "body": "Delete {name} permanently?",
+      "consequenceAccount": "Their sign-in account and all their conversations are deleted.",
+      "consequenceDocuments": "Documents they uploaded stay, with no uploader name.",
+      "consequenceAudit": "The activity log is kept.",
+      "confirm": "Delete permanently",
+      "cancel": "Cancel"
+    },
+    "audit": {
+      "title": "Activity log",
+      "loading": "Loading the log…",
+      "loadFailed": "Couldn't load the activity log — try again in a moment.",
+      "empty": "No activity recorded for this employee yet.",
+      "unknownActor": "Deleted account",
+      "actions": {
+        "add_employee": "Added",
+        "edit_employee": "Details edited",
+        "reset_password": "Password reset",
+        "delete_employee": "Deleted"
+      }
     }
   }
 }

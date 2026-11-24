@@ -7,6 +7,9 @@ LangGraph بيدمج الـupdates على نفس المفاتيح، فمفيش �
 الـrole بيدخل الـstate من أول خطوة كقيمة structured، والـLLM ماليش أي طريق
 يعدّلها (الـnodes بتقراها بس). حقول الإدخال (user_id, role, question,
 conversation_id, model) بتتحدد مرة واحدة في /chat ومحدش بيعدّلها.
+
+كل قرار بيتاخد في node بيتكتب في الـstate كـقيمة منطقية/مُعرّف — الـrouting
+بيقرا الحقول دي بس، مش نص مولّد من الموديل.
 """
 
 from typing import TypedDict
@@ -36,3 +39,6 @@ class AgentState(TypedDict, total=False):
     # retrieve
     retrieved_chunks: list[RetrievedChunk]
     retrieval_ok: bool  # فيه chunks وtop-1 عدّى حد الصلة — غير كده الرد الجاهز "مش لاقي"
+
+    # self_check
+    answerable: bool  # الـchunks فيها إجابة فعلية — False = الرد الجاهز "مش لاقي"

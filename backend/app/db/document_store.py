@@ -19,8 +19,8 @@ from app.db.session import get_session_factory
 
 __all__ = [
     "DocumentSummary",
+    "activate_document_version",
     "create_document",
-    "deactivate_other_versions",
     "delete_document",
     "find_document",
     "find_document_id_by_version",
@@ -200,27 +200,55 @@ def set_document_category(document_id: UUID, category: str) -> None:
         )
 
 
-def deactivate_other_versions(doc_id: str, keep_document_id: UUID) -> int:
+_DOC_ID_SQL = text("SELECT doc_id FROM public.documents WHERE id = :document_id")
+
+_DEACTIVATE_OTHER_ACTIVE_SQL = text(
     """
-    بعد نجاح استبدال/رفع نسخة جديدة بنفس doc_id: كل النسخ التانية (بما فيها
-    النسخ اللي كانت active) بتتفعّل inactive — العميل لازم يشوف نسخة واحدة
-    active لكل doc_id (PRD قسم 7: تضارب النسخ — كمان بتصحح النزاع المزدوج
-    الموجود فعلياً في 2025.1/2026.1).
+    UPDATE public.documents
+    SET status = 'inactive', updated_at = now()
+    WHERE doc_id = :doc_id
+      AND id <> :document_id
+      AND status = 'active'
+    """
+)
+
+_ACTIVATE_SQL = text(
+    """
+    UPDATE public.documents
+    SET status = 'active', updated_at = now()
+    WHERE id = :document_id
+    """
+)
+
+
+def activate_document_version(document_id: UUID) -> None:
+    """تفعيل نسخة مستند مع تعطيل باقي نسخ نفس الـdoc_id — الاتنين في transaction واحدة.
+
+    **الترتيب مش شكلي:** الـpartial unique index في Postgres بيتفحص مع كل
+    statement مش مؤجل للـcommit، فلو عكسنا الترتيب الـUPDATE التاني يترفض
+    بـunique violation والنسخة الجديدة مايتفعّلش.
+
+    **والـtransaction الواحدة بتحمي من خطر تاني أخطر:** لو التعطيل والتفعيل كانوا
+    في معاملتين منفصلتين وحصل فشل/انقطاع بينهم، المستند يفضل **من غير أي نسخة
+    Active** — يعني مصدر المعلومة يختفي خالص لحد ما حد يلاحظ. transaction واحدة
+    بتخلي الحالتين (القديمة Active / الجديدة Active) إما يحصلوا كلهم أو مفيش
+    واحد فيهم — ومفيش لحظة صفر-نسخ.
+
+    بتتنادى **بعد نجاح المعالجة الكاملة** (extract → chunk → embed) بس. فشل أي
+    خطوة = مفيش نداء خالص، فالنسخة القديمة تفضل Active زي ما هي (PRD قسم 7).
+
+    Raises:
+        ValueError: المستند مش موجود (نداء برّه العقد — بيفشل بصوت عالي مش no-op).
     """
     with get_session_factory().begin() as session:
-        result = session.execute(
-            text(
-                """
-                UPDATE public.documents
-                SET status = 'inactive', updated_at = now()
-                WHERE doc_id = :doc_id
-                  AND id <> :keep_document_id
-                  AND status = 'active'
-                """
-            ),
-            {"doc_id": doc_id, "keep_document_id": keep_document_id},
+        doc_id = session.execute(_DOC_ID_SQL, {"document_id": document_id}).scalar_one_or_none()
+        if doc_id is None:
+            raise ValueError(f"مستند مش موجود — مش هينفع يتفعّل: {document_id}")
+
+        session.execute(
+            _DEACTIVATE_OTHER_ACTIVE_SQL, {"doc_id": doc_id, "document_id": document_id}
         )
-    return result.rowcount
+        session.execute(_ACTIVATE_SQL, {"document_id": document_id})
 
 
 def list_document_versions(doc_id: str) -> list[DocumentSummary]:

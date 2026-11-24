@@ -12,7 +12,9 @@ import sys
 from collections.abc import Callable
 
 from dotenv import load_dotenv
+from sqlalchemy import text
 
+from app.db.session import get_session_factory
 from app.rag.retrieval import PermissionDeniedError, RetrievedChunk, retrieve_chunks
 
 PROPERTY_QUERY = "Is there a fully finished villa with a private garden available?"
@@ -51,14 +53,34 @@ def case_hr_property_listings_denied() -> bool:
     return False
 
 
-def case_sales_payment_both_versions() -> bool:
-    """النسختين (2025.1 و2026.1) لازم يكونوا قابلين للاسترجاع — حل التضارب مش هنا."""
+def case_sales_payment_single_active_version() -> bool:
+    """مستند بنسخة Active واحدة (PRD قسم 7): الاسترجاع يرجّع من النسخة الـActive
+    بس، فمفيش chunk من نسخة قديمة/متعطّلة يخلط الإجابة.
+
+    المقارنة بالـActive في الداتابيز مش برقم نسخة ثابت — عشان الاختبار يفضل صح
+    بعد أي نسخة جديدة.
+    """
     chunks = retrieve_chunks(PAYMENT_QUERY, role="sales", category="payment_policies")
     print_chunks(chunks)
     versions = {c.metadata.version for c in chunks}
     print(f"  النسخ اللي ظهرت: {sorted(versions)}")
-    return {"2025.1", "2026.1"} <= versions and all(
-        c.category == "payment_policies" for c in chunks
+    with get_session_factory().begin() as session:
+        active_versions = set(
+            session.execute(
+                text(
+                    """
+                    SELECT version FROM public.documents
+                    WHERE doc_id = 'payment-policies' AND status = 'active'
+                    """
+                )
+            ).scalars()
+        )
+    print(f"  النسخ الـActive في الداتابيز: {sorted(active_versions)}")
+    return (
+        bool(chunks)
+        and len(active_versions) == 1
+        and versions <= active_versions
+        and all(c.category == "payment_policies" for c in chunks)
     )
 
 
@@ -75,7 +97,7 @@ def case_hr_no_category_scoped_to_allowed() -> bool:
 CASES: list[tuple[str, Callable[[], bool]]] = [
     ("sales → property_listings (متوقع: نتايج)", case_sales_property_listings),
     ("hr → property_listings (متوقع: رفض)", case_hr_property_listings_denied),
-    ("sales → payment_policies (متوقع: النسختين)", case_sales_payment_both_versions),
+    ("sales → payment_policies (متوقع: النسخة الـActive بس)", case_sales_payment_single_active_version),
     ("hr → من غير category (متوقع: company_info_support بس)", case_hr_no_category_scoped_to_allowed),
 ]
 
