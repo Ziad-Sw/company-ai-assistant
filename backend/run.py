@@ -8,6 +8,9 @@
 بيقع بـ"Psycopg cannot use the 'ProactorEventLoop'". الـ`--reload` بيشتغل بالصدفة.
 `run.py` بيتخطّى الـfactory ويجبر Selector — بيصلّح الطريقتين (مع/بدون reload).
 
+**الإنتاج (Linux، Tech-Stack §8) ما اتأثرش ولا بيحتاج `run.py`** — ده local dev
+launcher لويندوز بس؛ على Linux الـProactor مش موجود أصلاً.
+
 التشغيل (من فولدر backend/، والـvenv مفعّلة):
     python run.py
 """

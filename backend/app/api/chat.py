@@ -129,6 +129,11 @@ async def chat(
         # async generator معلّق على الـpool (الـcheckpoint اتكتب خلاص).
         await stream.aclose()
         return await _approval_required_response(user, body, conversation_id, state["__interrupt__"])
+    if state.get("is_general"):
+        # سؤال عام: مفيش retrieval ولا صلاحية — الرد بيتبعت من general_response.
+        # بنحفظ السؤال دلوقتي والرد بيتحفظ بعد الـstream (زي أي رد عادي).
+        await _persist_turn(user, body, conversation_id=conversation_id)
+        return _sse_response(conversation_id, _forward_answer(stream, conversation_id, state))
     if state.get("permission_result") == "denied":
         return await _denied_response(user, body, conversation_id, state.get("denial_message") or "")
     if not _has_grounded_answer(state):
@@ -235,6 +240,10 @@ async def _await_outcome(stream: AsyncGenerator) -> dict | None:
             # HITL: الـgraph وقف على interrupt — مفيش tokens جاية، والـresponse
             # بيتبعت من /approve. بنرجع فوراً قبل أي فحص تاني.
             if chunk.get("__interrupt__"):
+                return state
+            # سؤال عام: مفيش retrieval/answerable — الـtokens جاية من general_response.
+            # بنرجع فوراً عشان الـstream يفضل للـresponse تحت.
+            if chunk.get("is_general"):
                 return state
             # بنكمل لحد ما يتحسم إن فيه **إجابة فعلية**: retrieval_ok لوحده مش
             # كفاية، لأن self_check ممكن يقرر إن مفيش إجابة والـgraph يخلص من غير

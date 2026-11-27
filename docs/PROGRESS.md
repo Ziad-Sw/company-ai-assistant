@@ -198,9 +198,38 @@
 
 ---
 
+## 2026-11-27 (متابعة) — إلغاء الـauto-run + تحقيقات Phase 4
+
+### 0) حالة الـscheduled auto-run (الأهم أولاً)
+- **كان مجدولاً** (`wku_21e8aaacc001...`) الساعة 00:20 UTC، **ولم يكن قد أطلق بعد** (كان متبقّي ~4 ساعات).
+- **بيحتاج جلسة agent نشطة** عشان يطلق (`schedule_wakeup` بيستأنف session حيّ بس) — **مش بيشتغل مستقل** عن وجود حد بيتفرّج.
+- **ماغيّرش أي حاجة** (ما أطلقش): الـHEAD هو commit اليدوي `28f4c87 "Edits and debugging"`، و**working tree نضيف** — مفيش أي تعديل/staging/commit حصل منه.
+- **اتلغى دلوقتي** — اتأكد إن مفيش أي wakeups pending. **CI-01 مش هيشتغل لوحده**؛ يتعمل يدوياً بعد إعادة ضبط حصة OpenRouter.
+
+### 1) شرح الـscheduled auto-run بتاع CI-01
+كان الهدف إكمال آخر حالة reference (CI-01) بعد إعادة ضبط حصة OpenRouter (00:00 UTC)، لأن الـjudge دلوقتي Gemini (مجاني) والتكلفة الوحيدة OpenRouter = 1 طلب توليد. كان هيعمل: تشغيل `--ids CI-01`، دمج النتيجة في `ragas_results.json`، وتحديث `Evaluation.md`/`PROGRESS.md`. **اتلغى** لأنه كان بيعدّل docs وjson تلقائياً (بيخالف قاعدة "مفيش تعديل من غير إذن صريح"). يفضل متاح كخطوة يدوية.
+
+### 2) شذوذ PP-03 (context_precision = 0.5)
+- المرجع: "خصم الكاش 12%". الـtop-5 (كلها من `payment-policies`): [1] ساحلي (بدون خصم — contrast)، [2] جدول الخطط、**فيه "Cash Plan … خصم 12%" (الإجابة)**، [3] رسوم الحجز، [4] تحت الإنشاء، [5] سياسة الإلغاء.
+- **2 بس من 5** في الموضوع → **0.5 سلوك top-5 طبيعي على category صغيرة**، مش عطل retrieval ولا توليد (faithfulness 1.0، answer_relevancy 0.816، الإجابة 12% صح). الـcategory فيها chunks قليلة فالـtop-5 لازم يجرّب حاجات مجاورة.
+
+### 3) تصحيح الـbacklog بتاع Windows + توثيق run.py
+- entry الـbacklog اتحدّث: uvicorn 0.54 بيعمل ProactorEventLoop على ويندوز بغضّ النظر عن الـpolicy؛ `run.py` هو الإصلاح؛ **الإنتاج (Linux §8) ما اتأثرش ولا بيحتاجه**.
+- `run.py` اتضاف لـTech-Stack §2 (قسم Local Development) + الـdocstring بتاعه بيقول صراحة إن الإنتاج Linux مش متأثر.
+
+### 4) blast radius بتاع تبديل موديل التوليد
+- `GEN_MODEL`/`JUDGE_MODEL` موجودين **بس** في `scripts/evaluate_ragas.py` (والـresults json). `/models` بيبني قائمته ديناميكياً من OpenRouter (`list_free_models`) — **مستقل تماماً**. تبديل موديل الـRAGAS **ما لمسش** الـchat dropdown ولا أي كود تاني.
+
+### 5) توثيق قرار RAGAS judge في Tech-Stack §7
+- اتضاف سطر: القاضي = Gemini `gemini-3.8-flash` (مش OpenRouter)، السبب فصل الحصة (cost/quota isolation)، **judge-only** مش employee-facing، embeddings على `gemini-embedding-001`.
+
+**ملفات اتعدلت:** `docs/PROGRESS.md` (backlog + entry ده)، `docs/Tech-Stack.md` (§2 Local Dev + §7 judge)، `backend/run.py` (docstring).
+
+---
+
 ## Backlog — مشاكل معروفة مؤجلة
 
 - **ترتيب شاشة المستندات بعد التعطيل (`updated_at`):** تعطيل نسخة بيحدّث `updated_at` (`set_document_status` و`activate_document_version`)، فالنسخة القديمة (الآن Inactive) بتطلع فوق النسخة الحالية Active في قائمة إدارة المستندات (`ORDER BY d.updated_at DESC` في `document_store.list_documents`). ده مش جزء من ضمان النسخة الواحدة — سلوك متوارث. الحل المطلوب واحد من: عدم تحديث `updated_at` عند التعطيل، أو الترتيب بـ`created_at`/`version` بدل `updated_at`.
 - **race بين طلبات `/chat` المتزامنة على نفس المحادثة:** `_reject_if_pending_approval` (في `app/api/chat.py`) بيعمل `aget_state` قراية بس، فطلبين `/chat` متزامنين على نفس المحادثة ممكن يعدّوا الفحص قبل ما أي واحد فيهم يسجّل pending interrupt، والتاني يكتب فوق checkpoint الأول (الموافقة الأولى بتضيع). الـ`asyncio.Lock` الحالي بيحمي `/approve` بس، مش الـturn كله. الحل: قفل لكل thread حوالين الـ`/chat` turn (in-process) + قفل DB advisory بـ`thread_id` (multi-worker)، أو كتابة شرطية (compare-and-set) على الـcheckpoint. مش متغطّى باختبار حالي.
 - **retention/تنظيف الـcheckpoints (مفيش TTL):** جداول LangGraph الأربعة من migration 007 (`checkpoint_migrations` و`checkpoints` و`checkpoint_blobs` و`checkpoint_writes`) مفيهاش آلية تنظيف؛ checkpoints المحادثات المحلولة أو المتروكة بتتراكم بلا حد، بما فيها نص المحادثة و`retrieved_chunks`. ده قرار مقبول ومحدود النطاق لحجم مشروع portfolio ده، مش سهو. الحل الفعلي لاحقاً يبقى job دوري يمسح بيانات الـcheckpoints للمحادثات بعد N يوم من حلّها (مع تنظيف الجداول التابعة لنفس `thread_id`)؛ مش هيتنفّذ دلوقتي.
-- **Windows event-loop shim:** الشيم في `backend/app/main.py` موجود لأن التطوير المحلي بيحصل على Windows؛ وده تذكير إن بالمشروع glue code خاص بمنصة معينة، ويستاهل مراجعة افتراضات Windows الأخرى لو اتراجع deployment environment مستقبلاً.
+- **Windows event-loop shim (اتحدّث 2026-11-27):** كان مكتوب قبل كده إن الشيم "اتحقّق منه من غير حاجة". **ده بقى قديم/مش دقيق.** الحقيقة: **uvicorn 0.54 على ويندوز بيعيد `ProactorEventLoop` كـloop factory بغضّ النظر عن الـevent loop policy** (اتأكد بـ`Config.get_loop_factory`)، فالـpolicy في `app/main.py:24-25` ما بتساعدش مسار no-reload، والـcheckpointer (psycopg async) كان بيقع بـ"Psycopg cannot use the 'ProactorEventLoop'". الـ`--reload` كان بيشتغل بالصدفة (subprocess بيعيد الاستيراد). **الإصلاح:** `backend/run.py` (مشغّل محلي بيجبر `SelectorEventLoop` على ويندوز). **مهم:** الإنتاج (Linux، Tech-Stack §8) **ما اتأثرش ولا بيحتاج `run.py`** — ده local dev launcher لويندوز بس. الـglue code ده لسه خاص بمنصة معينة ويستاهل مراجعة لو اتراجع الـdeployment environment.

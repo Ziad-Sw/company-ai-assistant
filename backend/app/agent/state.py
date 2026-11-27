@@ -35,6 +35,9 @@ class AgentState(TypedDict, total=False):
 
     # decide_category — None = سؤال عام/ملوش category واضحة (بحث في كل scope الـrole)
     decided_category: str | None
+    # decide_category — True = سؤال عام (تحية/قدرات/شكر/كلام صغير) مش عن بيانات
+    # الشركة → مسار مباشر بدون صلاحية ولا retrieval (PRD §6).
+    is_general: bool
 
     # check_permission
     permission_result: str  # "allowed" | "denied"

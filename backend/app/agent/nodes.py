@@ -56,10 +56,11 @@ from openai import APIError
 from app.agent.prompts import (
     build_answerability_prompt,
     build_category_decision_prompt,
+    build_general_system_prompt,
     build_query_rewrite_prompt,
 )
 from app.agent.state import AgentState
-from app.agent.tools import cancelled_message, get_tool, select_tool
+from app.agent.tools import cancelled_message, get_tool, is_arabic, select_tool
 from app.db.conversation_store import list_messages
 from app.llm.openrouter_client import complete_chat, stream_chat_completion
 from app.llm.prompts import build_grounded_system_prompt
@@ -74,7 +75,7 @@ logger = logging.getLogger(__name__)
 
 TOP_K = 5
 HISTORY_MAX_MESSAGES = 10
-_CATEGORY_TOKENS = ("property_listings", "payment_policies", "company_info_support", "none")
+_CATEGORY_TOKENS = ("property_listings", "payment_policies", "company_info_support", "general", "none")
 
 # 0.60 من قياس فعلي لتوزيع الدرجات (scripts/measure_similarity.py على الداتابيز
 # الحقيقية)، مش رقم متخمين: off-topic بتقف عند ≤0.5113، وon-topic بتبدأ من ≥0.7074،
@@ -171,23 +172,39 @@ async def decide_category(state: AgentState) -> dict:
         # فشل النداء نفسه (network/rate limit): نفس فلسفة الـparse الفاشل — fallback
         # آمن لـNone (scope كامل للـrole) بدل ما نمنع الموظف. الباقي (bug) بيرمى عادي.
         logger.warning("Category decision call failed (model=%s): %r", state["model"], exc)
-        return {"decided_category": None}
-    return {"decided_category": parse_decided_category(raw)}
+        return {"decided_category": None, "is_general": False}
+    category, is_general = parse_category_decision(raw)
+    return {"decided_category": category, "is_general": is_general}
 
 
-def parse_decided_category(raw: str) -> str | None:
-    """
-    يطلّع category معروفة واحدة من رد الموديل، أو None (fallback آمن دايماً —
-    None معناها بحث في كل scope الـrole المسموح، يعني فشل التوجيه مايتسربش بيانات).
+def parse_category_decision(raw: str) -> tuple[str | None, bool]:
+    """يطلّع (category، is_general) من رد الموديل.
+
+    category: واحدة معروفة أو None (fallback آمن دايماً — None = بحث في كل scope
+    الـrole المسموح). is_general: True لو الموديل صنّف السؤال كعام (تحية/قدرات/شكر)
+    → مسار مباشر بدون صلاحية ولا retrieval.
     """
     reply = raw.strip().strip("`'\" .").lower()
     if reply in _CATEGORY_TOKENS:
-        return None if reply == "none" else reply
+        return _category_from_token(reply), reply == "general"
     # الموديل ممكن يضيف كلام حوالين الـtoken — أول token معروف يظهر بنص الرد يحسم.
     for token in _CATEGORY_TOKENS:
         if re.search(rf"\b{re.escape(token)}\b", reply):
-            return None if token == "none" else token
-    return None
+            return _category_from_token(token), token == "general"
+    return None, False
+
+
+def _category_from_token(token: str) -> str | None:
+    """general/none = مفيش category (None)؛ غير كده الـtoken نفسه."""
+    return None if token in ("general", "none") else token
+
+
+def parse_decided_category(raw: str) -> str | None:
+    """category واحدة معروفة من رد الموديل، أو None (fallback آمن دايماً).
+
+    بترجع الـcategory بس (مش is_general) — الفضل في العقد القديم بتاع الاختبارات.
+    """
+    return parse_category_decision(raw)[0]
 
 
 def check_permission(state: AgentState) -> dict:
@@ -330,6 +347,93 @@ async def respond(state: AgentState) -> dict:
     return {}
 
 
+# كلمات اكتشاف سؤال القدرات (meta) — عربي/إنجليزي. الـmatch على النص كله بـlower().
+_CAPABILITY_KEYWORDS = (
+    "what can you",
+    "what can i ask",
+    "what can you help",
+    "help me with",
+    "your capabilities",
+    "what do you do",
+    "what are you",
+    "who are you",
+    "ماذا يمكنك",
+    "ممكن تساعدني",
+    "تقدر تساعدني",
+    "تقدر تفعل",
+    "إيه اللي تقدر",
+    "ايه اللي تقدر",
+    "اللي تقدر",
+    "تقدر تعمل",
+    "قدراتك",
+    "بتقدم ايه",
+)
+
+# أسماء الـcategories المعروضة في رد القدرات — مفاتيحها هي الـtokens الفعلية.
+_CATEGORY_LABELS = {
+    "property_listings": ("Property Listings", "العقارات المتاحة"),
+    "payment_policies": ("Payment Policies", "سياسات الدفع والتقسيط"),
+    "company_info_support": ("Company Info & Support", "معلومات الشركة والدعم"),
+}
+
+
+def _is_capability_question(question: str) -> bool:
+    lowered = question.lower()
+    return any(keyword in lowered for keyword in _CAPABILITY_KEYWORDS)
+
+
+def _capability_message(role: str, arabic: bool) -> str:
+    """رد قدرات role-aware: بيسرد بس الـcategories المسموحة للـrole (من resolve_categories)."""
+    labels = [_CATEGORY_LABELS[category][1 if arabic else 0] for category in resolve_categories(role, None)]
+    if arabic:
+        return "أنا المساعد الداخلي لـReel Estate. أقدر أساعدك في: " + "، ".join(labels) + "."
+    return "I'm the Reel Estate internal assistant. I can help you with: " + ", ".join(labels) + "."
+
+
+async def general_response(state: AgentState) -> dict:
+    """رد مباشر خفيف لسؤال عام — بدون صلاحية ولا retrieval ولا tool (PRD §6).
+
+    سؤال القدرات = قائمة role-aware من resolve_categories (مضمون مايجرّبش category
+    ممنوعة). تحية/شكر/كلام صغير = رد LLM قصير بنفس لغة الرسالة. نفس فلسفة respond
+    في الـretry على الـstream الفاضي.
+    """
+    writer = get_stream_writer()
+    question = _effective_question(state)
+
+    if _is_capability_question(question):
+        writer({"type": "token", "text": _capability_message(state["role"], is_arabic(question))})
+        return {}
+
+    messages = [
+        {"role": "system", "content": build_general_system_prompt(question)},
+        *state["history"],
+        {"role": "user", "content": question},
+    ]
+    for attempt in range(_EMPTY_STREAM_MAX_ATTEMPTS):
+        answer_parts: list[str] = []
+        try:
+            async for text in stream_chat_completion(state["model"], messages):
+                answer_parts.append(text)
+                writer({"type": "token", "text": text})
+        except APIError as exc:
+            logger.warning("General reply streaming failed (model=%s): %r", state["model"], exc)
+            writer({"type": "error", "message": MODEL_ERROR_MESSAGE})
+            return {}
+        if "".join(answer_parts).strip():
+            return {}
+        logger.warning(
+            "Empty general reply stream (model=%s, attempt=%d/%d)",
+            state["model"], attempt + 1, _EMPTY_STREAM_MAX_ATTEMPTS,
+        )
+    writer({"type": "error", "message": EMPTY_ANSWER_MESSAGE})
+    return {}
+
+
+def route_after_category(state: AgentState) -> Literal["general", "check_permission"]:
+    """سؤال عام → رد مباشر؛ غير كده → فحص الصلاحية زي المعتاد."""
+    return "general" if state.get("is_general") else "check_permission"
+
+
 def route_after_permission(state: AgentState) -> Literal["denied", "select_action"]:
     return "denied" if state["permission_result"] == "denied" else "select_action"
 
@@ -354,15 +458,18 @@ __all__ = [
     "SELF_CHECK_TRUSTED_SCORE",
     "check_permission",
     "decide_category",
+    "general_response",
     "load_history",
     "needs_self_check",
     "parse_answerable",
+    "parse_category_decision",
     "parse_decided_category",
     "parse_rewritten_question",
     "respond",
     "retrieve",
     "rewrite_question",
     "route_after_action",
+    "route_after_category",
     "route_after_permission",
     "route_after_retrieve",
     "route_after_self_check",

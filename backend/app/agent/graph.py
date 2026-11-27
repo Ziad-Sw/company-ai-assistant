@@ -50,11 +50,13 @@ from psycopg_pool import AsyncConnectionPool
 from app.agent.nodes import (
     check_permission,
     decide_category,
+    general_response,
     load_history,
     respond,
     retrieve,
     rewrite_question,
     route_after_action,
+    route_after_category,
     route_after_permission,
     route_after_retrieve,
     route_after_self_check,
@@ -83,6 +85,7 @@ def build_graph(checkpointer: AsyncPostgresSaver | None = None) -> CompiledState
     graph.add_node("load_history", load_history)
     graph.add_node("rewrite_question", rewrite_question)
     graph.add_node("decide_category", decide_category)
+    graph.add_node("general_response", general_response)
     graph.add_node("check_permission", check_permission)
     graph.add_node("select_action", select_action)
     graph.add_node("retrieve", retrieve)
@@ -92,7 +95,13 @@ def build_graph(checkpointer: AsyncPostgresSaver | None = None) -> CompiledState
     graph.add_edge(START, "load_history")
     graph.add_edge("load_history", "rewrite_question")
     graph.add_edge("rewrite_question", "decide_category")
-    graph.add_edge("decide_category", "check_permission")
+    # سؤال عام (تحية/قدرات/شكر) → رد مباشر بدون صلاحية ولا retrieval؛ غير كده → الفحص المعتاد.
+    graph.add_conditional_edges(
+        "decide_category",
+        route_after_category,
+        {"general": "general_response", "check_permission": "check_permission"},
+    )
+    graph.add_edge("general_response", END)
     graph.add_conditional_edges(
         "check_permission", route_after_permission, {"denied": END, "select_action": "select_action"}
     )

@@ -48,6 +48,11 @@
 - `DELETE /admin/employees/{id}` — حذف نهائي (مرفوض لو الموظف ده آخر Admin في النظام)
 - `GET /admin/employees/{id}/audit` — سجل العمليات على الموظف ده
 
+**Local Development (Windows فقط) — `backend/run.py`:**
+- uvicorn 0.54 على ويندوز بيعمل `ProactorEventLoop` افتراضياً (بغضّ النظر عن الـevent loop policy)، والـcheckpointer (psycopg async) محتاج `SelectorEventLoop` — فمسار no-reload العادي (`uvicorn app.main:app`) بيقع على ويندوز. الـ`--reload` بيشتغل بالصدفة.
+- `python run.py` (من `backend/`، والـvenv مفعّلة) = مشغّل محلي بيجبر `SelectorEventLoop` على ويندوز، بيصلّح no-reload.
+- **الإنتاج (Linux، §8) ما اتأثرش ولا بيحتاج `run.py`** — ده local dev launcher لويندوز بس.
+
 ## 3. Database & Vector Store
 
 **Supabase (Postgres + pgvector + Auth)** — مجاني، بيدّي الداتابيز والمصادقة في مكان واحد.
@@ -68,6 +73,8 @@
 | `audit_logs` | id، actor_id (مين عمل العملية)، action (upload/edit/replace/deactivate/delete/reprocess لـdocuments، add/edit/reset-password/delete لـemployees، أو create_it_ticket)، target_type (document/employee/it_ticket)، target_id، created_at |
 | `checkpoints`/`checkpoint_blobs`/`checkpoint_writes` | جداول LangGraph checkpointer (migration 007) — بتخزّن state المحادثة والـpending interrupts؛ RLS مفعّل بدون policies (الـbackend `postgres` بس) |
 
+**حد حجم الملف:** 20MB للرفع (`max_file_size` على الـbucket، migration 003).
+
 **الـ3 Categories المعتمدة لبيانات الشركة:**
 
 | Category | Sales | HR | Admin |
@@ -85,6 +92,8 @@
 - **(2) فحص deterministic في كود التطبيق:** كل مسار بيفعّل نسخة جديدة لمستند (الـseed/ingest، الرفع الجديد، `POST /admin/documents/{id}/replace`، `reprocess`، وتفعيل نسخة من الـ`PATCH`) بيمر من **دالة واحدة مشتركة** (`activate_document_version`) بتعطّل باقي النسخ وتفعّل الجديدة **في transaction واحدة** (التعطيل الأول لأن الـpartial unique index بيتفحص مع كل statement) — بس **بعد نجاح المعالجة الكاملة (Extracting → Chunking → Embedding) مش قبلها**. لو فشلت المعالجة في أي خطوة، مفيش نداء خالص والنسخة القديمة تفضل (أو ترجع) Active، عشان الموظفين ميتقطعش عنهم مصدر المعلومة لحظة واحدة.
 - السلوك المنتج (المستخدم-facing) كامل موثّق في `PRD.md` قسم 7 و10.5 — الملف ده بيوثّق بس الآلية التقنية اللي بتفرضه.
 
+**إعادة الرفع (idempotent ingestion):** أي رفع جديد لنفس الـ`doc_id` بيمسح الـchunks القديمة ويكتبها من الأول بعد الـembeddings — فمافيش تكرار chunks، والنسخة الجديدة تفضل Active لوحدها (شوف ضمان النسخة الواحدة فوق).
+
 ## 4. LLM & Embeddings
 
 | | الاختيار | التفاصيل |
@@ -93,6 +102,8 @@
 | **Embeddings** | **Gemini embedding API** (`gemini-embedding-001`) | مجاني، متعدد اللغات (بيخدم دعم عربي/إنجليزي) — **منفصل تماماً عن الـLLM**: الـembeddings بتحوّل النص لـvectors للبحث، مش بتولّد ردود |
 
 ⚠️ مش كل الموديلات المجانية في OpenRouter بتدعم tool calling — لازم التأكد من صفحة الموديل قبل إضافته للـdropdown.
+
+**كاش قائمة الموديلات:** `GET /models` بيعمل cache 5 دقائق لقائمة OpenRouter المجانية (بيتجدد كل 5 دقائق مش كل طلب) — بيقلّل نداءات الـmodels API.
 
 ## 5. Agent Orchestration
 
@@ -115,6 +126,13 @@
      → غير كده؟ search/retrieve → إجابة
      → مش مسموح؟ رفض واضح ومباشر يوضح السبب (مش رد غامض)
 ```
+
+- **المسار العام (general):** `decide_category → (is_general) → general_response → END` — رد مباشر، **بدون** `check_permission` ولا `retrieve`؛ رد القدرات بيسرد بس `resolve_categories(role)`.
+
+**ضبط الحدود (قرارات auto — القيم مش في الـPRD، متقاسة من الداتا الحقيقية):**
+- **حد صلة الـtop-1 = 0.60** (`RETRIEVAL_RELEVANCE_THRESHOLD`): درجة أقل من كده = "مفيش نتائج" (رد جاهز، بدون LLM). القيمة متقاسة من `scripts/measure_similarity.py` (off-topic ≤0.51، on-topic ≥0.71).
+- **نطاق الشك = [0.60, 0.70)** (`SELF_CHECK_TRUSTED_SCORE`): عدّى حد الصلة بس مش ثقة كافية → هنا بس `self_check` بيسأل الـLLM. فوق 0.70 الثقة كافية، وتحت 0.60 الـretrieval رد أصلاً — فـLLM call بيقتصر على الحالات الرمادية (توفير quota).
+- **الرد الفاضي:** سقف 4096 tokens للإجابة + إعادة محاولة واحدة لو الـstream رجع فاضي (موديلات reasoning المجانية بتسحب الميزانية في الـreasoning). فشل/فراغ بعد الإعادة = `error` event واضح.
 
 ### Human-in-the-loop (HITL) approvals
 
@@ -140,8 +158,10 @@
 
 | الأداة | الاستخدام |
 |---|---|
-| **RAGAS** | قياس جودة الـRAG: faithfulness، answer relevancy، context precision/recall — على golden dataset (30-50 سؤال) |
+| **RAGAS** | قياس جودة الـRAG: faithfulness، answer relevancy، context precision/recall — على golden dataset (30-50 سؤال). **القاضي (LLM judge) = Gemini `gemini-3.8-flash` (free tier)، مش OpenRouter** — فصل الحصة: judge-only، لا يُستخدم في أي رد employee-facing (التوليد في الـeval بيمر عبر OpenRouter = 1 طلب/سؤال، القاضي على Gemini مجاني). الـembeddings بتاعة القاضي على `gemini-embedding-001`. |
 | **LangSmith** | tracing لكل خطوة في الـagent — **القرار النهائي (2026-11-27):** LangSmith لأن `langsmith` مثبت أصلاً (تبعية لـlanggraph) والتكامل مع LangGraph native (env vars + callback من غير SDK إضافي)، الـfree tier 5k traces/شهر من غير كارت. التفعيل conditional عبر `LANGSMITH_TRACING`/`LANGSMITH_API_KEY`/`LANGSMITH_PROJECT` — مقفول افتراضياً. |
+
+**قاعدة اختيار موديل الـeval (قرار auto — spec كان ساكت):** التوليد يستخدم موديل OpenRouter مجاني (نصّي) `GEN_MODEL`؛ لو رجع 429 من الـshared pool، بدّل لموديل `:free` تاني متاح (القائمة من `/models`) بدل ما توقف. القاضي ثابت على Gemini (`gemini-3.8-flash`) لأنه خارج حصة OpenRouter. الـgolden dataset بيرجع الـcategory المتوقعة (مش قرار الموديل) لعزل جودة الـRAG عن التوجيه.
 
 ## 8. Deployment
 
