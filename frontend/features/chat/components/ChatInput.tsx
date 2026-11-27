@@ -9,13 +9,14 @@ const MESSAGE_MAX_CHARS = 4000;
 type ChatInputProps = {
   disabled: boolean;
   onSend: (text: string) => void;
+  disabledDescriptionId?: string;
 };
 
 /**
  * مربع كتابة الرسالة: textarea بيكبر مع النص، Enter يبعت (Shift+Enter سطر
  * جديد)، والزرار معطّل أثناء الـstreaming أو لما النص فاضي.
  */
-export function ChatInput({ disabled, onSend }: ChatInputProps) {
+export function ChatInput({ disabled, onSend, disabledDescriptionId }: ChatInputProps) {
   const t = useTranslations("chat");
   const [value, setValue] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -51,9 +52,12 @@ export function ChatInput({ disabled, onSend }: ChatInputProps) {
         ref={textareaRef}
         rows={1}
         value={value}
+        name="message"
         maxLength={MESSAGE_MAX_CHARS}
         placeholder={t("inputPlaceholder")}
         aria-label={t("inputLabel")}
+        aria-describedby={disabledDescriptionId}
+        autoComplete="off"
         disabled={disabled}
         spellCheck={false}
         onChange={(event) => {

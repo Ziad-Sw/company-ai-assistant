@@ -28,6 +28,7 @@ from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.db.session import get_session_factory
+from scripts._test_cleanup import delete_checkpoints
 from scripts.demo_auth import login_all
 
 # موديل محدد ومسمّى مش الـauto-router (openrouter/free): الـrouter بيختار موديل
@@ -190,6 +191,8 @@ def delete_created_conversations() -> None:
             session.execute(
                 text("DELETE FROM public.conversations WHERE id = :id"), {"id": conversation_id}
             )
+    for conversation_id in created_conversation_ids:
+        delete_checkpoints(conversation_id)
 
 
 def run_cases(client: TestClient, tokens: dict[str, str]) -> int:

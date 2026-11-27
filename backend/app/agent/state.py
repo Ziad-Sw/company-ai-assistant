@@ -29,6 +29,10 @@ class AgentState(TypedDict, total=False):
     # load_history
     history: list[dict[str, str]]  # {"role": "user"|"assistant", "content": ...}
 
+    # rewrite_question — السؤال بعد ما يتحوّل لصيغة مستقلة (أو نفسه لو مستقل أصلاً).
+    # كل الـnodes اللي بعد كده بتقرا دي بدل question، عشان الـreference يتحل مرة واحدة.
+    standalone_question: str
+
     # decide_category — None = سؤال عام/ملوش category واضحة (بحث في كل scope الـrole)
     decided_category: str | None
 
@@ -42,3 +46,12 @@ class AgentState(TypedDict, total=False):
 
     # self_check
     answerable: bool  # الـchunks فيها إجابة فعلية — False = الرد الجاهز "مش لاقي"
+
+    # select_action — tool اختاره الـagent (None = سؤال معرفة عادي → retrieve)
+    pending_tool: str | None
+    pending_tool_arguments: dict[str, str]
+
+    # tool_gate — نتيجة التنفيذ بعد الموافقة/الإلغاء (بتتحفظ كرد assistant في chat.py)
+    action_result: str | None  # "created" | "cancelled"
+    action_message: str | None
+    action_data: dict

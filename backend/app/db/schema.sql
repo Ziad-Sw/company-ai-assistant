@@ -87,9 +87,10 @@ create table if not exists public.audit_logs (
   action text not null check (action in (
     'upload', 'edit', 'replace', 'deactivate', 'activate',
     'delete', 'reprocess',
-    'add_employee', 'edit_employee', 'reset_password', 'delete_employee'
+    'add_employee', 'edit_employee', 'reset_password', 'delete_employee',
+    'create_it_ticket'
   )),
-  target_type text not null check (target_type in ('document', 'employee')),
+  target_type text not null check (target_type in ('document', 'employee', 'it_ticket')),
   target_id uuid not null,
   created_at timestamptz not null default now()
 );
@@ -97,5 +98,19 @@ create table if not exists public.audit_logs (
 create index if not exists idx_audit_logs_target on public.audit_logs(target_type, target_id);
 create index if not exists idx_audit_logs_created_at on public.audit_logs(created_at desc);
 
+-- 9) جدول it_tickets — تذاكر الدعم الفني (Phase 2 HITL tool — migrations/006)
+-- create_it_ticket بيكتب صف هنا + سطر audit_logs (action='create_it_ticket'،
+-- target_type='it_ticket') في transaction واحدة. mock بسيط مش متصل بنظام خارجي.
+create table if not exists public.it_tickets (
+  id uuid primary key default gen_random_uuid(),
+  employee_id uuid not null references public.profiles(id) on delete cascade,
+  subject text not null,
+  description text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_it_tickets_employee_id on public.it_tickets(employee_id);
+
 -- ملحوظة: Row Level Security (RLS) للصلاحيات حسب الدور في migrations/002 (طبقة ثانوية —
--- الحماية الفعلية في كود التطبيق)، وحالات documents الموسّعة (processing/failed) في 003.
+-- الحماية الفعلية في كود التطبيق)، وحالات documents الموسّعة (processing/failed) في 003،
+-- وجدول it_tickets + توسيع CHECK بتاع audit_logs في 006.

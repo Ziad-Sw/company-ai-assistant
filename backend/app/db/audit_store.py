@@ -33,9 +33,10 @@ _ACTIONS = frozenset(
         "edit_employee",
         "reset_password",
         "delete_employee",
+        "create_it_ticket",
     }
 )
-_TARGET_TYPES = frozenset({"document", "employee"})
+_TARGET_TYPES = frozenset({"document", "employee", "it_ticket"})
 
 
 class AuditEntry(BaseModel):

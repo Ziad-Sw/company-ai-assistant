@@ -1,10 +1,26 @@
 """
-الـnodes الخمسة بتوع الـagent (PRD قسم 6 — الفلو من السؤال للرد).
+nodes الـagent (PRD قسم 6 — الفلو من السؤال للرد).
 
 العقود الثابتة:
+- rewrite_question بيحوّل سؤال متابع (ضمير/إشارة لدور سابق) لسؤال مستقل قبل
+  أي routing. لو السؤال مستقل أصلاً (أو مفيش history) بيعدي زي ما هو — مش
+  بيعيد صياغة اللي مش محتاج. فشل النداء = fail-open للسؤال الأصلي. الـnodes
+  اللي بعد كده بتقرا `_effective_question(state)` بدل question — منطقها نفسه
+  ما اتغيّرش، اللي اتغيّر بس النص اللي بيوصلها.
 - check_permission كود ثابت (deterministic) مش قرار LLM — بتقرا **بس** role و
   decided_category من الـstate، ومابتشوفش السؤال ولا أي نص مولّد من الموديل،
   فمستحيل محتوى البرومبت يأثر عليها (Tech-Stack.md قسم 3 و5).
+- select_action كود ثابت كمان: بيختار tool من سجل `app/agent/tools.py` بناءً
+  على trigger keywords معلنة في الـToolSpec (مفيش LLM call إضافي — حد الـquota).
+  أي tool بـrequires_approval=True بيتنفذ **بس** عبر tool_gate، والـgate نفسه
+  مش عارف أسماء الـtools — بيقرا الـflag من السجل.
+- tool_gate بيعمل `interrupt()` (LangGraph) قبل تنفيذ أي tool محتاج موافقة،
+  والـcheckpoint بيتخزن في الـcheckpointer المربوط على الـgraph (thread_id =
+  conversation_id). الاستئناف عبر `Command(resume={"approved": bool})` من
+  `POST /chat/{conversation_id}/approve`. الموافقة = تنفيذ + audit (جوه الـtool
+  نفسه)؛ الإلغاء = مفيش تنفيذ ومفيش audit، ورسالة إلغاء بس.
+- tool_gate هو الـnode الوحيد اللي بينفذ tool — ومفيش أي side effect قبله قبل
+  `interrupt()` (الـnode بيتعاد من أوله عند الاستئناف).
 - الفرق الحرج: category **معروفة ومش مسموحة** للـrole = رفض حقيقي (PermissionDeniedError
   برسالة بتسمّي السبب — PRD نقطة 5). category **مش معروفة أصلاً** (الـLLM اختلقها)
   = فشل توجيه مش طلب وصول — بنرجّعها None (scope كامل للـrole) ومفيش رسالة
@@ -34,10 +50,16 @@ import re
 from typing import Literal
 
 from langgraph.config import get_stream_writer
+from langgraph.types import interrupt
 from openai import APIError
 
-from app.agent.prompts import build_answerability_prompt, build_category_decision_prompt
+from app.agent.prompts import (
+    build_answerability_prompt,
+    build_category_decision_prompt,
+    build_query_rewrite_prompt,
+)
 from app.agent.state import AgentState
+from app.agent.tools import cancelled_message, get_tool, select_tool
 from app.db.conversation_store import list_messages
 from app.llm.openrouter_client import complete_chat, stream_chat_completion
 from app.llm.prompts import build_grounded_system_prompt
@@ -73,6 +95,16 @@ EMPTY_ANSWER_MESSAGE = "الموديل رجّع رد فاضي — جرّب تا�
 # محاولات respond الإجمالية — الأولى + إعادة واحدة على الـstream الفاضي.
 _EMPTY_STREAM_MAX_ATTEMPTS = 2
 
+# أقصى طول لسؤال معاد صياغته — نص أطول من كده (أو فاضي) = fallback للسؤال الأصلي.
+REWRITE_MAX_CHARS = 2000
+_REWRITE_PREFIXES = (
+    "rewritten question:",
+    "standalone question:",
+    "question:",
+    "السؤال المعاد صياغته:",
+    "السؤال:",
+)
+
 
 def load_history(state: AgentState) -> dict:
     """آخر 10 رسايل من المحادثة (جدول messages هو مصدر الحقيقة — من غير checkpointer)."""
@@ -82,9 +114,57 @@ def load_history(state: AgentState) -> dict:
     return {"history": [{"role": message.role, "content": message.content} for message in messages]}
 
 
+def _effective_question(state: AgentState) -> str:
+    """السؤال اللي الـnodes بتقراه: المعاد صياغته لو موجود، وإلا الأصلي."""
+    return state.get("standalone_question") or state["question"]
+
+
+def parse_rewritten_question(raw: str, original: str) -> str:
+    """
+    يستخرج السؤال المعاد صياغته من رد الموديل — أو الأصلي لو الرد فاضي/غامض/طويل.
+
+    الـfallback للأصلي مقصود: إعادة الصياغة تحسين مش شرط، وفشلها مايمنعش الموظف
+    (نفس فلسفة decide_category وself_check). "ORIGINAL" marker اختياري لو الموديل
+    قرر إن السؤال مستقل.
+    """
+    text = raw.strip()
+    lowered = text.lower()
+    for prefix in _REWRITE_PREFIXES:
+        if lowered.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    # الـstrip التاني بعد شيل الـprefix: الموديل ممكن يلفّ السؤال في backticks/علامات
+    # تنصيص (زي "Rewritten Question: `...`") — الـprefix بيتشال الأول بعدين الزيادة.
+    text = text.strip().strip("`'\"")
+    if not text or text.upper() == "ORIGINAL" or len(text) > REWRITE_MAX_CHARS:
+        return original
+    return text
+
+
+async def rewrite_question(state: AgentState) -> dict:
+    """
+    يحوّل سؤال المتابع لسؤال مستقل قبل الـcategory routing.
+
+    مفيش history (أول دور) = مفيش حاجة تتحل، فبنعدي من غير LLM call أصلاً.
+    فشل النداء = fail-open للسؤال الأصلي — إعادة الصياغة مش بوابة صلاحية.
+    """
+    question = state["question"]
+    history = state.get("history") or []
+    if not history:
+        return {"standalone_question": question}
+
+    prompt = build_query_rewrite_prompt(question, history)
+    try:
+        raw = await complete_chat(state["model"], [{"role": "user", "content": prompt}])
+    except APIError as exc:
+        logger.warning("Query rewrite call failed (model=%s): %r", state["model"], exc)
+        return {"standalone_question": question}
+    return {"standalone_question": parse_rewritten_question(raw, question)}
+
+
 async def decide_category(state: AgentState) -> dict:
     """قرار الـagent: أنهي category ليها السؤال — LLM بـprompt-then-parse وallowlist صارم."""
-    prompt = build_category_decision_prompt(state["question"], state["history"])
+    prompt = build_category_decision_prompt(_effective_question(state), state["history"])
     try:
         raw = await complete_chat(state["model"], [{"role": "user", "content": prompt}])
     except APIError as exc:
@@ -124,10 +204,46 @@ def check_permission(state: AgentState) -> dict:
     return {"decided_category": decided, "permission_result": "allowed", "denial_message": None}
 
 
+def select_action(state: AgentState) -> dict:
+    """يختار tool من السجل بناءً على trigger keywords — None = مسار RAG العادي."""
+    question = _effective_question(state)
+    tool = select_tool(question)
+    if tool is None:
+        return {"pending_tool": None, "pending_tool_arguments": {}}
+    return {"pending_tool": tool.name, "pending_tool_arguments": tool.build_arguments(question)}
+
+
+def tool_gate(state: AgentState) -> dict:
+    """
+    البوابة الوحيدة لتنفيذ أي tool: interrupt() قبل التنفيذ لو requires_approval.
+
+    بيتعاد من أوله عند الاستئناف، فمفيش أي side effect قبل interrupt() — الـtool
+    نفسه هو أول حاجة بتتكتب (وهو اللي بيكتب التذكرة + الـaudit atomic).
+    """
+    tool = get_tool(state["pending_tool"]) if state.get("pending_tool") else None
+    if tool is None:
+        raise ValueError(f"tool مش مسجّل: {state.get('pending_tool')!r}")
+    arguments = state.get("pending_tool_arguments") or {}
+    question = _effective_question(state)
+
+    if tool.requires_approval:
+        decision = interrupt({"tool": tool.name, "arguments": arguments})
+        # أي رد غير {"approved": True} = إلغاء (fail-safe) — مش تنفيذ.
+        if not isinstance(decision, dict) or not decision.get("approved"):
+            return {
+                "action_result": "cancelled",
+                "action_message": cancelled_message(question),
+                "action_data": {},
+            }
+
+    result = tool.run(state, arguments)
+    return {"action_result": "created", "action_message": result.message, "action_data": result.data}
+
+
 def retrieve(state: AgentState) -> dict:
     """retrieval بالصلاحيات + تطبيق حد الصلة على الـtop-1 (منقول من chat.py زي ما هو)."""
     chunks = retrieve_chunks(
-        query=state["question"], role=state["role"], category=state["decided_category"], top_k=TOP_K
+        query=_effective_question(state), role=state["role"], category=state["decided_category"], top_k=TOP_K
     )
     retrieval_ok = bool(chunks) and chunks[0].similarity_score >= RETRIEVAL_RELEVANCE_THRESHOLD
     return {"retrieved_chunks": chunks, "retrieval_ok": retrieval_ok}
@@ -163,7 +279,7 @@ async def self_check(state: AgentState) -> dict:
     if not needs_self_check(chunks[0].similarity_score):
         return {"answerable": True}
 
-    prompt = build_answerability_prompt(state["question"], chunks)
+    prompt = build_answerability_prompt(_effective_question(state), chunks)
     try:
         raw = await complete_chat(state["model"], [{"role": "user", "content": prompt}])
     except APIError as exc:
@@ -189,7 +305,7 @@ async def respond(state: AgentState) -> dict:
     messages = [
         {"role": "system", "content": build_grounded_system_prompt(state["retrieved_chunks"])},
         *state["history"],
-        {"role": "user", "content": state["question"]},
+        {"role": "user", "content": _effective_question(state)},
     ]
     for attempt in range(_EMPTY_STREAM_MAX_ATTEMPTS):
         answer_parts: list[str] = []
@@ -214,8 +330,12 @@ async def respond(state: AgentState) -> dict:
     return {}
 
 
-def route_after_permission(state: AgentState) -> Literal["denied", "retrieve"]:
-    return "denied" if state["permission_result"] == "denied" else "retrieve"
+def route_after_permission(state: AgentState) -> Literal["denied", "select_action"]:
+    return "denied" if state["permission_result"] == "denied" else "select_action"
+
+
+def route_after_action(state: AgentState) -> Literal["tool", "retrieve"]:
+    return "tool" if state.get("pending_tool") else "retrieve"
 
 
 def route_after_retrieve(state: AgentState) -> Literal["verify", "not_found"]:
@@ -226,10 +346,11 @@ def route_after_self_check(state: AgentState) -> Literal["respond", "not_found"]
     return "respond" if state["answerable"] else "not_found"
 
 
-# __all__: اللي بيستهلكه graph.py واختبار الـrouting أوفلاين (parse + فحص الصلاحية + النطاق).
+# __all__: اللي بيستهلكه graph.py واختبارات الـrouting/rewrite أوفلاين.
 __all__ = [
     "HISTORY_MAX_MESSAGES",
     "RETRIEVAL_RELEVANCE_THRESHOLD",
+    "REWRITE_MAX_CHARS",
     "SELF_CHECK_TRUSTED_SCORE",
     "check_permission",
     "decide_category",
@@ -237,10 +358,15 @@ __all__ = [
     "needs_self_check",
     "parse_answerable",
     "parse_decided_category",
+    "parse_rewritten_question",
     "respond",
     "retrieve",
+    "rewrite_question",
+    "route_after_action",
     "route_after_permission",
     "route_after_retrieve",
     "route_after_self_check",
+    "select_action",
     "self_check",
+    "tool_gate",
 ]

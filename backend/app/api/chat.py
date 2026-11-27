@@ -26,15 +26,17 @@ POST /chat — سؤال الموظف → agent (LangGraph) → إجابة من O
   والـretrieval/الـagent فشل استثناءً = مفيش أي كتابة.
 """
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, Iterable
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
+from langgraph.types import Command
 from pydantic import BaseModel, StringConstraints
 from sqlalchemy.exc import IntegrityError
 
@@ -53,6 +55,14 @@ router = APIRouter(tags=["chat"])
 TITLE_MAX_CHARS = 50
 MESSAGE_MAX_CHARS = 4000
 RETRIEVAL_ERROR_MESSAGE = "حصل خطأ في البحث في بيانات الشركة — جرّب تاني."
+NO_PENDING_APPROVAL_MESSAGE = "مفيش عملية معلّقة محتاجة موافقة في المحادثة دي."
+PENDING_APPROVAL_MESSAGE = "فيه عملية معلّقة محتاجة موافقة — وافق أو الغِها الأول."
+APPROVAL_FAILED_MESSAGE = "حصل خطأ أثناء تنفيذ العملية — جرّب تاني."
+
+# lock لكل conversation: يمنع طلبين approve متزامنين من استئناف نفس الـinterrupt
+# مرتين (double execution). in-process — بيحمي worker واحد؛ عبر workers الـpending
+# check في الداتابيز هو الحاجز (مع race ضيّق موثّق في PROGRESS Backlog).
+_thread_locks: dict[str, asyncio.Lock] = {}
 
 
 class ChatRequest(BaseModel):
@@ -65,6 +75,20 @@ class ChatRequest(BaseModel):
     # الـcategory مش مدخل من الـclient أصلاً — بتتحدد جوه الـagent، والـallowlist
     # بتاعتها في app/agent/nodes.py. الـuser_id والـrole بيجوا من الـJWT
     # المتحقق منه وprofiles على السيرفر (app/auth/dependencies.py).
+
+
+class ApproveRequest(BaseModel):
+    """قرار الموظف على العملية المعلّقة — approved=True ينفذ، False يلغي."""
+
+    approved: bool
+
+
+def _thread_lock(thread_id: str) -> asyncio.Lock:
+    lock = _thread_locks.get(thread_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _thread_locks[thread_id] = lock
+    return lock
 
 
 async def require_free_model(body: ChatRequest) -> ChatRequest:
@@ -88,49 +112,109 @@ async def chat(
     body: Annotated[ChatRequest, Depends(require_free_model)],
 ) -> StreamingResponse:
     """سؤال → agent → حفظ → رد streaming (راجع بروتوكول الـSSE وinvariant الكتابة فوق)."""
-    await _require_owned_conversation(user.user_id, body)
-    stream = _start_agent_stream(user, body)
+    await _require_owned_conversation(user.user_id, body.conversation_id)
+
+    # الـid بيتولّد قبل تشغيل الـgraph عشان يبقى نفس thread_id بتاع الـcheckpointer
+    # (interrupt/resume). لسه مفيش صف في الداتابيز — بيتكتب بس لما مصير الطلب يتحسم.
+    conversation_id = body.conversation_id or uuid4()
+    await _reject_if_pending_approval(conversation_id)
+    stream = _start_agent_stream(user, body, conversation_id)
     state = await _await_outcome(stream)
     if state is None:
+        # فشل قبل الحسم: مفيش كتابة خالص — بنرجّع body.conversation_id (None للمحادثة
+        # الجديدة) عشان مانكشفش id محادثة مش موجودة.
         return _sse_response(body.conversation_id, [_sse_event("error", {"message": RETRIEVAL_ERROR_MESSAGE})])
-
+    if state.get("__interrupt__"):
+        # الـgraph وقف على interrupt والـstream مش هيتقرأ تاني — نقفله عشان مايفضلش
+        # async generator معلّق على الـpool (الـcheckpoint اتكتب خلاص).
+        await stream.aclose()
+        return await _approval_required_response(user, body, conversation_id, state["__interrupt__"])
     if state.get("permission_result") == "denied":
-        denial_message = state.get("denial_message") or ""
-        conversation_id = await _persist_turn(user, body, assistant_reply=denial_message)
-        return _sse_response(conversation_id, [_sse_event("denied", {"message": denial_message})])
-
-    # "فيه إجابة" = الـretrieval لقى chunks **و** الـself-check أكّد إن فيها إجابة.
-    # لو أي شرط منهم وقع، الموظف بياخد نفس الرد الجاهز (PRD نقطة 6).
-    has_grounded_answer = bool(state.get("retrieval_ok")) and state.get("answerable") is True
-    if not has_grounded_answer:
-        conversation_id = await _persist_turn(user, body, assistant_reply=NOT_FOUND_MESSAGE)
-        return _sse_response(
-            conversation_id,
-            [_sse_event("token", {"text": NOT_FOUND_MESSAGE}), _sse_event("done", {"sources": []})],
-        )
-
-    conversation_id = await _persist_turn(user, body)
+        return await _denied_response(user, body, conversation_id, state.get("denial_message") or "")
+    if not _has_grounded_answer(state):
+        return await _not_found_response(user, body, conversation_id)
+    await _persist_turn(user, body, conversation_id=conversation_id)
     return _sse_response(conversation_id, _forward_answer(stream, conversation_id, state))
 
 
-async def _require_owned_conversation(user_id: UUID, body: ChatRequest) -> None:
+@router.post("/chat/{conversation_id}/approve")
+async def approve(
+    conversation_id: UUID,
+    body: ApproveRequest,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+) -> dict:
+    """
+    يستأنف graph معلّق على موافقة بشرية (HITL) — Command(resume={"approved": ...}).
+
+    - ملكية المحادثة بتتحقق الأول (404 لو مش بتاعة الموظف) — نفس /chat، عشان
+      حد مايقدرش يوافق على عملية في محادثة حد تاني.
+    - لازم يكون فيه interrupt معلّق فعلاً (snapshot.next/interrupts من الـcheckpointer):
+      مفيش pending (اتنفذت خلاص / replay / restart) → 409 واضح، مش no-op ناجح.
+    - approved=true: الـtool بيتنفذ (تذكرة + audit في transaction واحدة).
+      approved=false: مفيش تنفيذ ومفيش audit، ورسالة إلغاء بس.
+    - الرد JSON (مش stream): نتيجة الإجراء قصيرة وحتمية، وبتتحفظ كرد assistant عادي.
+    """
+    await _require_owned_conversation(user.user_id, conversation_id)
+    final_state = await _resume_pending_approval(conversation_id, body.approved)
+    message = final_state.get("action_message")
+    if not message:
+        logger.error("Approval finished without action_message (conversation=%s)", conversation_id)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=APPROVAL_FAILED_MESSAGE)
+
+    await run_in_threadpool(add_message, conversation_id, "assistant", message, sources=[])
+    return {"message": message, "sources": []}
+
+
+async def _resume_pending_approval(conversation_id: UUID, approved: bool) -> dict:
+    """يستأنف الـinterrupt المعلّق تحت lock لكل محادثة — 409 لو مفيش pending فعلاً."""
+    graph = get_compiled_graph()
+    config = {"configurable": {"thread_id": str(conversation_id)}}
+    async with _thread_lock(str(conversation_id)):
+        snapshot = await graph.aget_state(config)
+        if not snapshot.next or not getattr(snapshot, "interrupts", ()):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=NO_PENDING_APPROVAL_MESSAGE
+            )
+        try:
+            return await graph.ainvoke(Command(resume={"approved": approved}), config)
+        except Exception as exc:
+            logger.exception("Approval resume failed (conversation=%s)", conversation_id)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=APPROVAL_FAILED_MESSAGE
+            ) from exc
+
+
+async def _require_owned_conversation(user_id: UUID, conversation_id: UUID | None) -> None:
     # قراية بس عشان الـ404 يرجع قبل ما نصرف embedding أو LLM request على request هيترفض عادي.
-    if body.conversation_id is None:
+    if conversation_id is None:
         return
-    found = await run_in_threadpool(find_conversation, body.conversation_id, user_id)
+    found = await run_in_threadpool(find_conversation, conversation_id, user_id)
     if found is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="المحادثة مش موجودة.")
 
 
-def _start_agent_stream(user: AuthenticatedUser, body: ChatRequest) -> AsyncGenerator:
+async def _reject_if_pending_approval(conversation_id: UUID) -> None:
+    """سؤال جديد على thread معلّق بيكتب فوق الـcheckpoint — نرفضه بدل ما نضيّع الموافقة."""
+    snapshot = await get_compiled_graph().aget_state(
+        {"configurable": {"thread_id": str(conversation_id)}}
+    )
+    if snapshot.next and getattr(snapshot, "interrupts", ()):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=PENDING_APPROVAL_MESSAGE)
+
+
+def _start_agent_stream(
+    user: AuthenticatedUser, body: ChatRequest, conversation_id: UUID
+) -> AsyncGenerator:
+    # conversation_id هو نفسه thread_id — عشان /approve يلاقي نفس الـcheckpoint.
     return get_compiled_graph().astream(
         {
             "user_id": user.user_id,
             "role": user.role,
             "question": body.message,
-            "conversation_id": body.conversation_id,
+            "conversation_id": conversation_id,
             "model": body.model,
         },
+        config={"configurable": {"thread_id": str(conversation_id)}},
         stream_mode=["custom", "values"],
     )
 
@@ -148,6 +232,10 @@ async def _await_outcome(stream: AsyncGenerator) -> dict | None:
             if mode != "values":
                 continue
             state = chunk
+            # HITL: الـgraph وقف على interrupt — مفيش tokens جاية، والـresponse
+            # بيتبعت من /approve. بنرجع فوراً قبل أي فحص تاني.
+            if chunk.get("__interrupt__"):
+                return state
             # بنكمل لحد ما يتحسم إن فيه **إجابة فعلية**: retrieval_ok لوحده مش
             # كفاية، لأن self_check ممكن يقرر إن مفيش إجابة والـgraph يخلص من غير
             # ولا token. لو وقفنا عند retrieval_ok كان الرد طلع فاضي للموظف.
@@ -159,20 +247,65 @@ async def _await_outcome(stream: AsyncGenerator) -> dict | None:
     return state
 
 
+def _approval_payload(interrupts: tuple) -> dict:
+    """يحوّل الـinterrupt المعلّق لحمولة SSE للـfrontend: اسم الـtool + arguments."""
+    value = interrupts[0].value if interrupts else {}
+    return {"tool": value.get("tool"), "arguments": value.get("arguments", {})}
+
+
+def _has_grounded_answer(state: dict) -> bool:
+    """الـretrieval لقى chunks **و** الـself-check أكّد إن فيها إجابة (PRD نقطة 6)."""
+    return bool(state.get("retrieval_ok")) and state.get("answerable") is True
+
+
+async def _approval_required_response(
+    user: AuthenticatedUser, body: ChatRequest, conversation_id: UUID, interrupts: tuple
+) -> StreamingResponse:
+    """بيحفظ سؤال الموظف بس، والرد بيتحفظ بعد /approve — مش دلوقتي."""
+    await _persist_turn(user, body, conversation_id=conversation_id)
+    return _sse_response(
+        conversation_id,
+        [_sse_event("approval_required", _approval_payload(interrupts))],
+    )
+
+
+async def _denied_response(
+    user: AuthenticatedUser, body: ChatRequest, conversation_id: UUID, denial_message: str
+) -> StreamingResponse:
+    await _persist_turn(user, body, conversation_id=conversation_id, assistant_reply=denial_message)
+    return _sse_response(conversation_id, [_sse_event("denied", {"message": denial_message})])
+
+
+async def _not_found_response(
+    user: AuthenticatedUser, body: ChatRequest, conversation_id: UUID
+) -> StreamingResponse:
+    await _persist_turn(user, body, conversation_id=conversation_id, assistant_reply=NOT_FOUND_MESSAGE)
+    return _sse_response(
+        conversation_id,
+        [_sse_event("token", {"text": NOT_FOUND_MESSAGE}), _sse_event("done", {"sources": []})],
+    )
+
+
 async def _persist_turn(
-    user: AuthenticatedUser, body: ChatRequest, assistant_reply: str | None = None
+    user: AuthenticatedUser,
+    body: ChatRequest,
+    conversation_id: UUID,
+    assistant_reply: str | None = None,
 ) -> UUID:
-    """محادثة جديدة (بالـtitle = أول 50 حرف من السؤال) لو مفيش، + رسالة الموظف، + الرد الجاهز لو فيه."""
-    conversation_id = body.conversation_id or await _create_conversation(user, body)
+    """رسالة الموظف + الرد الجاهز لو فيه. المحادثة بتتنشئ لو الطلب ده بدأ محادثة جديدة."""
+    if body.conversation_id is None:
+        await _create_conversation(user, body, conversation_id)
     await run_in_threadpool(add_message, conversation_id, "user", body.message, sources=[])
     if assistant_reply is not None:
         await run_in_threadpool(add_message, conversation_id, "assistant", assistant_reply, sources=[])
     return conversation_id
 
 
-async def _create_conversation(user: AuthenticatedUser, body: ChatRequest) -> UUID:
+async def _create_conversation(user: AuthenticatedUser, body: ChatRequest, conversation_id: UUID) -> UUID:
     try:
-        return await run_in_threadpool(create_conversation, user.user_id, body.message[:TITLE_MAX_CHARS])
+        return await run_in_threadpool(
+            create_conversation, user.user_id, body.message[:TITLE_MAX_CHARS], conversation_id
+        )
     except IntegrityError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="الموظف ده مش موجود."

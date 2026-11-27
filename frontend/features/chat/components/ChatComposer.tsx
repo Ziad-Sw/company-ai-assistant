@@ -14,6 +14,7 @@ type ChatComposerProps = {
   selectedModel: string | null;
   onSelectModel: (modelId: string) => void;
   isStreaming: boolean;
+  approvalPending: boolean;
   onSend: (text: string) => void;
   notice: ChatNotice | null;
 };
@@ -28,16 +29,32 @@ export function ChatComposer({
   selectedModel,
   onSelectModel,
   isStreaming,
+  approvalPending,
   onSend,
   notice,
 }: ChatComposerProps) {
   const t = useTranslations("chat");
+  const noticeText =
+    notice === "modelUnavailable"
+      ? t("notices.modelUnavailable")
+      : notice === "approvalConflict"
+        ? t("approval.errors.conflict")
+        : notice === "sendFailed"
+          ? t("notices.sendFailed")
+          : null;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-4">
-      {notice !== null ? (
-        <p role="alert" className="mb-2 rounded-[var(--radius-sm)] bg-warning-subtle px-3 py-2 text-sm text-warning">
-          {notice === "modelUnavailable" ? t("notices.modelUnavailable") : t("notices.sendFailed")}
+      {noticeText !== null ? (
+        <p
+          role="alert"
+          className={`mb-2 rounded-[var(--radius-sm)] px-3 py-2 text-sm ${
+            notice === "approvalConflict"
+              ? "bg-error-subtle text-error"
+              : "bg-warning-subtle text-warning"
+          }`}
+        >
+          {noticeText}
         </p>
       ) : null}
       <div className="mb-2 w-72">
@@ -48,7 +65,16 @@ export function ChatComposer({
           onSelect={onSelectModel}
         />
       </div>
-      <ChatInput disabled={isStreaming} onSend={onSend} />
+      {approvalPending ? (
+        <p id="approval-disabled-label" className="mb-2 text-sm text-muted">
+          {t("approval.inputDisabled")}
+        </p>
+      ) : null}
+      <ChatInput
+        disabled={isStreaming || approvalPending}
+        disabledDescriptionId={approvalPending ? "approval-disabled-label" : undefined}
+        onSend={onSend}
+      />
     </div>
   );
 }

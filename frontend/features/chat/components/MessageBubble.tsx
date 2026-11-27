@@ -3,10 +3,12 @@
 import { useTranslations } from "next-intl";
 
 import { cn } from "@/lib/utils";
+import { ApprovalPrompt } from "./ApprovalPrompt";
 import { MarkdownContent } from "./MarkdownContent";
 import { PermissionDeniedMessage } from "./PermissionDeniedMessage";
 
 import type { ChatMessage } from "../types";
+import type { ChatApprovalDecision } from "../api/chat";
 
 function SourceBadges({ message }: { message: ChatMessage }) {
   const t = useTranslations("chat.sources");
@@ -36,7 +38,7 @@ function StreamingDots() {
         <span
           key={index}
           style={{ animationDelay: `${index * 150}ms` }}
-          className="size-1.5 animate-bounce rounded-full bg-muted"
+          className="size-1.5 animate-bounce rounded-full bg-muted motion-reduce:animate-none"
         />
       ))}
     </span>
@@ -48,7 +50,13 @@ function StreamingDots() {
  * على الـinline-end بخلفية primary، ورد الـAI على العكس بـbg-surface وحدود.
  * الـstreaming بيظهر 3 نقط لحد أول token، والمصادر badges تحت الرد.
  */
-export function MessageBubble({ message }: { message: ChatMessage }) {
+export function MessageBubble({
+  message,
+  onApprovalDecision,
+}: {
+  message: ChatMessage;
+  onApprovalDecision: (messageId: string, decision: ChatApprovalDecision) => void;
+}) {
   const t = useTranslations("chat");
 
   if (message.role === "user") {
@@ -63,6 +71,17 @@ export function MessageBubble({ message }: { message: ChatMessage }) {
     return <PermissionDeniedMessage message={message.content} />;
   }
 
+  if (message.approval) {
+    return (
+      <div className="me-auto max-w-[85%] rounded-[var(--radius-md)] border border-border bg-surface px-4 py-3">
+        <ApprovalPrompt
+          approval={message.approval}
+          onDecision={(decision) => onApprovalDecision(message.id, decision)}
+        />
+      </div>
+    );
+  }
+
   const isStreaming = message.sources === null && message.state === undefined;
 
   return (
@@ -72,6 +91,9 @@ export function MessageBubble({ message }: { message: ChatMessage }) {
         isStreaming && "min-w-16"
       )}
     >
+      {message.state === "cancelled" ? (
+        <p className="mb-1 text-xs font-medium text-success">{t("approval.cancelled")}</p>
+      ) : null}
       {message.content ? (
         <MarkdownContent content={message.content} />
       ) : isStreaming ? (

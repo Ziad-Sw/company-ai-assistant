@@ -68,9 +68,13 @@ def list_messages(conversation_id: UUID) -> list[StoredMessage]:
         return [StoredMessage(**row) for row in rows]
 
 
-def create_conversation(user_id: UUID, title: str) -> UUID:
+def create_conversation(user_id: UUID, title: str, conversation_id: UUID | None = None) -> UUID:
     """
     ينشئ محادثة جديدة ويرجّع الـid بتاعها.
+
+    `conversation_id` اختياري: /chat بيولّد الـid قبل تشغيل الـgraph عشان يبقى
+    نفس الـthread_id بتاع الـcheckpointer (interrupt/resume)، وبعدين بيمرره
+    هنا عشان صف المحادثة في الداتابيز يطابق نفس الـid. None = الداتابيز تولّد id.
 
     Raises:
         sqlalchemy.exc.IntegrityError: الـuser_id مش موجود في profiles (foreign key).
@@ -78,10 +82,11 @@ def create_conversation(user_id: UUID, title: str) -> UUID:
     with get_session_factory().begin() as session:
         return session.execute(
             text(
-                "INSERT INTO public.conversations (user_id, title) "
-                "VALUES (:user_id, :title) RETURNING id"
+                "INSERT INTO public.conversations (id, user_id, title) "
+                "VALUES (COALESCE(CAST(:conversation_id AS uuid), gen_random_uuid()), :user_id, :title) "
+                "RETURNING id"
             ),
-            {"user_id": user_id, "title": title},
+            {"conversation_id": conversation_id, "user_id": user_id, "title": title},
         ).scalar_one()
 
 

@@ -12,6 +12,7 @@
 | **TypeScript** | إلزامي لكل الكود |
 | **Tailwind CSS** | الـstyling الأساسي، مبني على التوكنز في `Design-System.md` |
 | **Zustand** | state management — `authStore` (role, user, token)، `chatStore` (active conversation, streaming buffer) |
+| **@supabase/supabase-js** | عميل Supabase Auth: حفظ الجلسة وتجديد الـaccess token تلقائياً |
 | **next-intl** | دعم اللغتين عربي/إنجليزي |
 | **SSE / Fetch Streaming** | لعرض رد الـAI بشكل streaming زي ChatGPT/Claude |
 
@@ -28,7 +29,9 @@
 | **python-dotenv** | قراءة الـsecrets من `.env` (مش من ملفات تتترفع على GitHub) |
 
 **Endpoints الأساسية:**
-- `POST /chat` — streaming، بيعدي على الـLangGraph agent
+- `POST /chat` — streaming، بيعدي على الـLangGraph agent (409 لو المحادثة فيها عملية معلّقة محتاجة موافقة)
+- `POST /chat/{conversation_id}/approve` — استئناف إجراء معلّق على موافقة بشرية (HITL) بـ`{approved: bool}`؛ JSON `{message, sources}`، 404 لو مش محادثة الموظف، و409 لو مفيش pending
+- `GET /me` — هوية الموظف الحالي من الـJWT المتحقق منه و`profiles` (`user_id`, `role`, `full_name`)
 - `GET /conversations` — تاريخ محادثات الموظف الحالي
 - `GET /models` — قائمة الموديلات المجانية المتاحة من OpenRouter (ديناميكي)
 - `GET /admin/documents` — قائمة كل المستندات، مع فلترة بالـcategory والبحث بالاسم
@@ -61,7 +64,9 @@
 | `documents` | id، doc_id، title، category، access roles المسموحة، version، status (Active/Inactive/Processing/Failed)، uploaded_by، created_at |
 | `chunks` | id، document_id، content، embedding (vector)، metadata (jsonb: category, section, page) |
 | `eval_runs` | id، golden_question، expected_source، actual_answer، score، created_at |
-| `audit_logs` | id، actor_id (مين عمل العملية)، action (upload/edit/replace/deactivate/delete/reprocess لـdocuments، أو add/edit/reset-password/delete لـemployees)، target_type (document/employee)، target_id، created_at |
+| `it_tickets` | id، employee_id (references `profiles(id)`)، subject، description، created_at — أول tool محتاج موافقة بشرية (`create_it_ticket`) |
+| `audit_logs` | id، actor_id (مين عمل العملية)، action (upload/edit/replace/deactivate/delete/reprocess لـdocuments، add/edit/reset-password/delete لـemployees، أو create_it_ticket)، target_type (document/employee/it_ticket)، target_id، created_at |
+| `checkpoints`/`checkpoint_blobs`/`checkpoint_writes` | جداول LangGraph checkpointer (migration 007) — بتخزّن state المحادثة والـpending interrupts؛ RLS مفعّل بدون policies (الـbackend `postgres` بس) |
 
 **الـ3 Categories المعتمدة لبيانات الشركة:**
 
@@ -96,21 +101,33 @@
 | **LangGraph** | الـorchestration الكامل: الـstate (هوية الموظف، role، الـconversation)، الـconditional routing (فحص الصلاحية قبل أي tool)، HITL interrupts (موافقة بشرية لإجراءات حساسة)، الـmemory بين الرسائل |
 | **LangChain `create_agent`** | يُستخدم **جوه nodes الـLangGraph** تحديداً — الـharness الجاهز للـtool-calling بدل كتابة ReAct loop يدوي. مبني رسمياً فوق LangGraph، مش بديل له |
 
-**الـTool الأساسي:** `search_knowledge_base(query, category)` — الـagent هو اللي بيختار الـcategory المناسبة بناءً على فهمه لسؤال الموظف. ده اللي بيحوّل المشروع من RAG عادي لـAgentic فعلي.
+**الـTools (المنفّذ):** السجل في `app/agent/tools.py` — أول tool فعلي هو `create_it_ticket` (بموافقة بشرية). الـretrieval نفسه مش tool في السجل: هو node (`retrieve`) بيتنادى بعد `select_action` لما مفيش tool، والـcategory بتتحدد في `decide_category` قبل فحص الصلاحية.
 
-الـretrieval مبنيش على افتراض إن قاعدة البيانات دايماً نضيفة — ضمان النسخة الواحدة Active (§3) هو اللي بيضمن إن `search_knowledge_base` مش هيرجع غير من مصدر واحد موثوق لكل مستند، من غير ما يحتاج منطق فلترة إضافي في طبقة الاسترجاع نفسها.
+الـretrieval مبنيش على افتراض إن قاعدة البيانات دايماً نضيفة — ضمان النسخة الواحدة Active (§3) هو اللي بيضمن إن الـretrieval مش هيرجع غير من مصدر واحد موثوق لكل مستند، من غير ما يحتاج منطق فلترة إضافي في طبقة الاسترجاع نفسها.
 
 **منطق الفلو المختصر:**
 ```
-سؤال → الـagent يحدد category (قرار agentic)
+سؤال → rewrite_question (سؤال مستقل — بدون LLM call لو مفيش history)
+     → الـagent يحدد category (قرار agentic)
      → فحص صلاحية الـrole (كود ثابت، مش قرار LLM)
-     → مسموح؟ تنفيذ search_knowledge_base → إجابة
+     → select_action (كود ثابت: tool من السجل أو مسار RAG)
+     → tool محتاج موافقة؟ tool_gate → interrupt() → /approve → تنفيذ + audit
+     → غير كده؟ search/retrieve → إجابة
      → مش مسموح؟ رفض واضح ومباشر يوضح السبب (مش رد غامض)
 ```
+
+### Human-in-the-loop (HITL) approvals
+
+كل أداة في `app/agent/tools.py` متعرفة كـ`ToolSpec` وبتحدد `requires_approval`. `select_action` بيختار الأداة deterministically، و`tool_gate` بيعمل `interrupt()` قبل تنفيذ أي أداة محتاجة موافقة. الأداة الحالية `create_it_ticket` mock: بتكتب التذكرة والـaudit في transaction واحدة، وبتاخد هوية الموظف من الـJWT المتحقق منه، مش من arguments.
+
+لما الأداة تحتاج موافقة، `POST /chat` بيبعت SSE event `approval_required` ببيانات `{tool, arguments}` وبيحفظ رسالة الموظف. `POST /chat/{conversation_id}/approve` بياخد `{approved: bool}` ويستأنف بـ`Command(resume=...)`: الموافقة تنفذ الأداة، والإلغاء ماينفذش أي side effect ويرجع رسالة إلغاء؛ الرد JSON `{message, sources}` وبيتحفظ كرسالة assistant. الملكية بتترفض بـ404، ومحاولة الاستئناف من غير interrupt معلّق بـ409.
+
+الـcheckpointer هو `AsyncPostgresSaver` من `langgraph-checkpoint-postgres==3.2.1` على نفس `DATABASE_URL` (migration 007)، والـpool بيتفتح/يتقفل في FastAPI lifespan؛ حالة الموافقة المعلّقة بتفضل بعد restart أو انتقال الطلب بين workers.
 
 ## 6. Authentication & Roles
 
 - **Supabase Auth** — JWT-based
+- **التحقق من JWT:** JWKS أولاً مع cache؛ لو الـJWKS مش متاح أو مفيش `kid` مطابق، fallback للتحقق بـ`HS256` باستخدام `SUPABASE_JWT_SECRET`. المساران بيتحققوا من التوقيع و`aud` و`iss`، والـfallback مش بيسمح بتوكن غير موقّع بالـsecret الصحيح.
 - **مفيش Sign-up عام** — الموظف ميعملش حساب لنفسه
 - **Admin بس يقدر يضيف موظفين**: يكتب الاسم بالإنجليزي + الـrole، النظام يولّد الإيميل تلقائي (`الاسم@reelestate.demo` — دومين وهمي، مش gmail.com، مع رقم تسلسلي عند تكرار الاسم) وpassword مؤقت، بيتعرض مرة واحدة بس بعد الإنشاء
 - **إدارة كاملة لدورة حياة الموظف**: الـAdmin يقدر كمان يعدّل (اسم/role)، يعمل reset password، ويحذف أي موظف — تفاصيل الفلو الكامل في `PRD.md` قسم 10.6
@@ -124,7 +141,7 @@
 | الأداة | الاستخدام |
 |---|---|
 | **RAGAS** | قياس جودة الـRAG: faithfulness، answer relevancy، context precision/recall — على golden dataset (30-50 سؤال) |
-| **Langfuse أو LangSmith** | tracing لكل خطوة في الـagent (يتحدد لاحقاً أيهم، حسب حدود الـfree tier وقتها) |
+| **LangSmith** | tracing لكل خطوة في الـagent — **القرار النهائي (2026-11-27):** LangSmith لأن `langsmith` مثبت أصلاً (تبعية لـlanggraph) والتكامل مع LangGraph native (env vars + callback من غير SDK إضافي)، الـfree tier 5k traces/شهر من غير كارت. التفعيل conditional عبر `LANGSMITH_TRACING`/`LANGSMITH_API_KEY`/`LANGSMITH_PROJECT` — مقفول افتراضياً. |
 
 ## 8. Deployment
 

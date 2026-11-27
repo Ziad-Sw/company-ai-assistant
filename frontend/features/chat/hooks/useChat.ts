@@ -1,18 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 
 import { ApiError } from "@/lib/api/client";
 import { useChatStore } from "@/store/chatStore";
 
-import { streamChat } from "../api/chat";
-import { getConversation } from "@/features/conversations/api/conversations";
+import { resolveChatApproval, streamChat, type ChatApprovalDecision } from "../api/chat";
+import { getConversation, type ConversationDetail } from "@/features/conversations/api/conversations";
 
-import type { ChatMessage } from "../types";
+import type { ChatMessage, PendingChatApproval } from "../types";
 import type { ChatModel } from "../api/models";
 
 /** تنبيه فوق شريط الإدخال — النص في الـmessages حسب النوع. */
-export type ChatNotice = "modelUnavailable" | "sendFailed";
+export type ChatNotice = "modelUnavailable" | "sendFailed" | "approvalConflict";
 
 /** حالة تحميل الـhistory للمحادثة الموجودة. */
 export type HistoryState = "loading" | "ready" | "notFound" | "failed";
@@ -33,9 +34,53 @@ function newMessageId(): string {
     : `${Date.now()}-${Math.random()}`;
 }
 
+function messagesFromHistory(detail: ConversationDetail): ChatMessage[] {
+  return detail.messages.map((message) => ({
+    id: message.id,
+    role: message.role,
+    content: message.content,
+    sources: message.role === "assistant" ? (message.sources as ChatMessage["sources"]) : null,
+  }));
+}
+
+function messagesWithPendingRecovery(detail: ConversationDetail): ChatMessage[] {
+  const chatMessages = messagesFromHistory(detail);
+  const lastMessage = detail.messages.at(-1);
+  if (lastMessage?.role === "user") {
+    // الـbackend بيحفظ رسالة المستخدم فقط لما يوقف الـgraph لموافقة.
+    chatMessages.push({
+      id: `approval-recovery-${lastMessage.id}`,
+      role: "assistant",
+      content: "",
+      sources: null,
+      approval: {
+        tool: "unknown",
+        arguments: {},
+        status: "pending",
+        recoveryOnly: true,
+      },
+    });
+  }
+  return chatMessages;
+}
+
+function updatePendingApproval(
+  setMessages: Dispatch<SetStateAction<ChatMessage[]>>,
+  messageId: string,
+  patch: Partial<PendingChatApproval>
+): void {
+  setMessages((previous) =>
+    previous.map((message) =>
+      message.id === messageId && message.approval
+        ? { ...message, approval: { ...message.approval, ...patch } }
+        : message
+    )
+  );
+}
+
 /**
  * دورة حياة محادثة واحدة: تحميل الـhistory (لو محادثة موجودة)، وإرسال الرسايل،
- * وتطبيق events الـSSE (token/done/denied/error) على قائمة الرسايل.
+ * وتطبيق events الـSSE على قائمة الرسايل والتعامل مع موافقة HITL.
  * الحفظ والحفظ على الـbackend — هنا عرض وترتيب بس.
  */
 export function useChat({ conversationId, model, reloadModels, onConversationCreated }: UseChatParams) {
@@ -44,10 +89,17 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
   const [isStreaming, setIsStreaming] = useState(false);
   const [notice, setNotice] = useState<ChatNotice | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const pendingApprovalRef = useRef<string | null>(null);
+  const resolvingApprovalRef = useRef(false);
+  const conversationIdRef = useRef(conversationId);
   const bumpConversations = useChatStore((state) => state.bumpConversations);
 
   // إلغاء الـstream لو الصفحة اتقفلت أو اتبدلت محادثة — من غيره الـfetch بيكمل في الخلفية.
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    if (conversationId !== null) conversationIdRef.current = conversationId;
+  }, [conversationId]);
 
   // الـhistory للمحادثة الموجودة — مرة واحدة على التركيب (صفحة جديدة mount).
   useEffect(() => {
@@ -56,14 +108,10 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
     getConversation(conversationId)
       .then((detail) => {
         if (cancelled) return;
-        setMessages(
-          detail.messages.map((message) => ({
-            id: message.id,
-            role: message.role,
-            content: message.content,
-            sources: message.role === "assistant" ? (message.sources as ChatMessage["sources"]) : null,
-          }))
-        );
+        const historyMessages = messagesWithPendingRecovery(detail);
+        setMessages(historyMessages);
+        pendingApprovalRef.current =
+          historyMessages.find((message) => message.approval)?.id ?? null;
         setHistoryState("ready");
       })
       .catch((error) => {
@@ -76,7 +124,14 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
   }, [conversationId]);
 
   async function sendMessage(text: string) {
-    if (!model || isStreaming || historyState !== "ready") return;
+    if (
+      !model ||
+      isStreaming ||
+      historyState !== "ready" ||
+      pendingApprovalRef.current !== null
+    ) {
+      return;
+    }
     const assistantId = newMessageId();
     setMessages((previous) => [
       ...previous,
@@ -97,6 +152,9 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
         model,
         conversationId,
         signal: controller.signal,
+        onConversationId: (id) => {
+          conversationIdRef.current = id;
+        },
         onEvent: (event) => {
           if (event.type === "token") {
             updateAssistant((message) => ({ ...message, content: message.content + event.text }));
@@ -104,6 +162,16 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
             updateAssistant((message) => ({ ...message, sources: event.sources }));
           } else if (event.type === "denied") {
             updateAssistant((message) => ({ ...message, content: event.message, state: "denied" }));
+          } else if (event.type === "approval_required") {
+            pendingApprovalRef.current = assistantId;
+            updateAssistant((message) => ({
+              ...message,
+              approval: {
+                tool: event.tool,
+                arguments: event.arguments,
+                status: "pending",
+              },
+            }));
           } else {
             updateAssistant((message) => ({ ...message, state: "error" }));
           }
@@ -111,7 +179,9 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
       });
       if (conversationId === null && createdId) {
         bumpConversations();
-        onConversationCreated?.(createdId);
+        if (pendingApprovalRef.current === null) {
+          onConversationCreated?.(createdId);
+        }
       }
     } catch (error) {
       if (error instanceof ApiError && error.status === 422) {
@@ -132,5 +202,89 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
     }
   }
 
-  return { messages, historyState, isStreaming, notice, sendMessage };
+  async function submitApproval(
+    messageId: string,
+    decision: ChatApprovalDecision,
+    activeConversationId: string
+  ) {
+    const approvalResponse = await resolveChatApproval(activeConversationId, decision);
+    pendingApprovalRef.current = null;
+    setMessages((previous) =>
+      previous.map((message) =>
+        message.id === messageId
+          ? {
+              ...message,
+              content: approvalResponse.message,
+              sources: approvalResponse.sources,
+              state: decision === "approve" ? undefined : "cancelled",
+              approval: undefined,
+            }
+          : message
+      )
+    );
+    if (conversationId === null) onConversationCreated?.(activeConversationId);
+  }
+
+  async function refreshAfterApprovalConflict(messageId: string, activeConversationId: string) {
+    try {
+      const conversation = await getConversation(activeConversationId);
+      setMessages(messagesFromHistory(conversation));
+      pendingApprovalRef.current = null;
+      setNotice("approvalConflict");
+      if (conversationId === null) onConversationCreated?.(activeConversationId);
+    } catch {
+      updatePendingApproval(setMessages, messageId, { status: "blocked", error: "refreshFailed" });
+    }
+  }
+
+  async function showApprovalFailure(error: unknown, messageId: string, activeConversationId: string) {
+    if (error instanceof ApiError && error.status === 409) {
+      await refreshAfterApprovalConflict(messageId, activeConversationId);
+    } else if (error instanceof ApiError && error.status === 404) {
+      updatePendingApproval(setMessages, messageId, { status: "blocked", error: "notFound" });
+    } else {
+      updatePendingApproval(setMessages, messageId, { status: "pending", error: "failed" });
+    }
+  }
+
+  async function resolveApproval(messageId: string, decision: ChatApprovalDecision) {
+    if (resolvingApprovalRef.current) return;
+    const approvalMessage = messages.find((message) => message.id === messageId);
+    const activeConversationId = conversationIdRef.current;
+    if (
+      !approvalMessage?.approval ||
+      !activeConversationId ||
+      (approvalMessage.approval.recoveryOnly && decision === "approve")
+    ) {
+      setNotice("sendFailed");
+      return;
+    }
+
+    resolvingApprovalRef.current = true;
+    setNotice(null);
+    updatePendingApproval(setMessages, messageId, {
+      status: "resolving",
+      decision,
+      error: undefined,
+    });
+    try {
+      await submitApproval(messageId, decision, activeConversationId);
+    } catch (error) {
+      await showApprovalFailure(error, messageId, activeConversationId);
+    } finally {
+      resolvingApprovalRef.current = false;
+    }
+  }
+
+  const approvalPending = messages.some((message) => message.approval !== undefined);
+
+  return {
+    messages,
+    historyState,
+    isStreaming,
+    notice,
+    approvalPending,
+    sendMessage,
+    resolveApproval,
+  };
 }

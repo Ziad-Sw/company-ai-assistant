@@ -1,6 +1,6 @@
 # Progress — Completed Features — Company AI Assistant
 
-> ملخص الميزات المكتملة فقط، بدون سجل زمني أو ملاحظات تنفيذ. آخر تحديث: 2026-11-24.
+> ملخص الميزات المكتملة فقط، بدون سجل زمني أو ملاحظات تنفيذ. آخر تحديث: 2026-11-25.
 
 ---
 
@@ -22,7 +22,8 @@
 
 ## Backend — الـAPI
 
-- **`POST /chat` (SSE):** أحداث `token` / `done` / `denied` / `error`، حفظ الرسائل والمصادر، و`X-Conversation-Id` في الـheader.
+- **`POST /chat` (SSE):** أحداث `token` / `done` / `denied` / `error` / `approval_required`، حفظ الرسائل والمصادر، و`X-Conversation-Id` في الـheader.
+- **`POST /chat/{conversation_id}/approve`:** استئناف graph معلّق على موافقة بشرية (`Command(resume=...)`) — JSON `{message, sources}`، 404 لو المحادثة مش بتاعة الموظف، و409 لو مفيش pending interrupt.
 - **`GET /conversations` و`/{id}`:** المحادثات والرسايل بالترتيب، بفحص ownership (404 موحد).
 - **`GET /models`:** الموديلات المجانية النصية فقط، مع cache 5 دقائق.
 - **إدارة المستندات (9 endpoints):** list/search/filter، get، upload، patch category/status، replace، reprocess، delete، versions، audit — مع `audit_logs`، منع التعديل أثناء processing، حد 20MB، ومنع النسخ المكررة.
@@ -32,10 +33,12 @@
 
 ## Backend — الـAgent
 
-- **LangGraph بـ6 nodes:** `load_history → decide_category → check_permission → retrieve → self_check → respond` بتلات مخارج شرطية (denied / not-found من الـretrieval / not-found من الـself-check).
+- **LangGraph (9 nodes):** `load_history → rewrite_question → decide_category → check_permission → select_action → (retrieve → self_check → respond) | tool_gate` — الرفض و"مش لاقي" (من الـretrieval أو الـself-check) مخارج شرطية زي الأول.
+- **إعادة صياغة السؤال (`rewrite_question`):** بتحوّل سؤال المتابع لسؤال مستقل قبل الـcategory routing؛ الـnodes اللي بعدها بتقرا `standalone_question` بدل `question`. مفيش history = مفيش LLM call (توفير quota)، وفشل النداء/الـparse = fallback للسؤال الأصلي (fail-open).
+- **سجل tools + HITL:** `select_action` بيختار tool deterministic من `app/agent/tools.py` (trigger keywords — بدون LLM call)، و`tool_gate` بيعمل `interrupt()` قبل أي tool بـ`requires_approval=True`. `create_it_ticket` هو أول tool: بيكتب تذكرة في `it_tickets` + سطر audit (`create_it_ticket`/`it_ticket`) في transaction واحدة، والـemployee_id من الـJWT مش من arguments.
 - **self-check بين الـretrieval والإجابة:** node بتسأل الـLLM «الـchunks دي فيها إجابة فعلية للسؤال؟» وبترد "مش لاقي" لو لأ — بدل ما الموديل يخترع إجابة من context مالوش علاقة. **بيشتغل بس في نطاق الشك** (top-1 بين 0.60 و0.70) عشان مايضاعفش استهلاك الـLLM quota: فوق 0.70 الثقة كافية، وتحت 0.60 الـretrieval أصلاً رد "مش لاقي". فشل النداء أو رد غير مفهوم = fail-open (بنكمّل للرد العادي ونسجّل في اللوج).
 - **توجيه category بـLLM مع allowlist:** أي فشل أو رد غير معروف → fallback آمن (scope الـrole كامل)، وفحص الصلاحية كود deterministic.
-- **Memory:** آخر 10 رسايل من جدول `messages` لتغذية التوجيه والإجابة.
+- **Memory:** آخر 10 رسايل من جدول `messages` لتغذية التوجيه والإجابة؛ والـ`AsyncPostgresSaver` بيحفظ interrupts في Postgres (`thread_id` = `conversation_id`) عشان الموافقة تفضل بعد restart.
 - **حفظ الرفض:** رسالة المستخدم + نص الرفض بـ`sources=[]` مع `X-Conversation-Id`.
 - **إصلاح الرد الفاضي:** سقف 4096 tokens للإجابة + retry واحد عند stream فاضي.
 
@@ -53,6 +56,9 @@
 - **Sidebar + AppShell:** sidebar مشترك 280px + drawer للموبايل، طي/فتح، قايمة المحادثات، هوية الموظف، تسجيل خروج، وتفضيلات (theme/language) في الفوتر.
 - **عارض Markdown آمن:** react-markdown + GFM، من غير HTML خام ولا صور، وlinks بـ`noopener noreferrer`.
 - **Dark mode يدوي:** class-based، `ThemeToggle`، وinline script قبل أول paint لمنع الوميض.
+- **موافقات HITL في الشات:** `approval_required` بيظهر كفقاعة مراجعة inline بملخص مفهوم لتذكرة IT، مع Approve/Cancel وحالة تحميل؛ نتيجة `/approve` JSON بتظهر كرسالة assistant عادية، والإدخال بيتعطل لحد القرار. حالات 404/409 ليها رسائل واضحة. عند استعادة محادثة آخر رسالة فيها user فقط، الواجهة تعرض إلغاءً آمناً فقط لأن history ما بيرجعش تفاصيل الـcheckpoint.
+- **Tech-Stack.md — تصحيح drift وتوثيق جديد:** رجّعنا توثيق `GET /me` و`@supabase/supabase-js` وملاحظة JWKS-first/HS256 لأنها موجودة في الكود وكانت ناقصة من الملف؛ وأضفنا subsection يشرح HITL والـ`AsyncPostgresSaver` الفعلي. `rewrite_question` كان موثقاً بالفعل في وصف الفلو، فماضفناش تكرار.
+- **التحقق اليدوي (2026-11-25):** `GET /models` رجع HTTP 200. `npm run dev` اختار 3001 ثم انتهى لأن Next.js أبلغ عن instance قائم على 3000؛ تحققنا أن 3000 يرد HTTP 200 واستخدمناه. أُرسلت رسالة `create_it_ticket`؛ ظهر ملخص الموضوع والوصف كنص مفهوم بلا JSON خام، والموافقة أنشأت التذكرة وأظهرت رسالة المساعد مع ID. تجربة ثانية أظهرت `Request cancelled` و`Action cancelled at your request.`. في تجربة الاستعادة، غادرنا المحادثة المعلّقة ثم عدنا إليها؛ ظهر زر Cancel فقط بلا Approve، وبعد التحقق ألغينا الطلب لتنظيف الحالة.
 - **مبدّل اللغة:** en/ar مع تحديث المسار بـ`replace` و`dir` تلقائي.
 - **صفحة إدارة المستندات:** جدول/filters/search، رفع واستبدال، تاريخ الإصدارات، audit log، status badges، وpolling للمعالجة.
 - **صفحة إدارة الموظفين:** جدول + فلترة بالدور + بحث بالاسم/الإيميل (debounce)، إضافة موظف مع تحقق الاسم الإنجليزي، تعديل الاسم/الدور (الإيميل ثابت) مع تحذير عند سحب صلاحية الـadmin من حسابك انت، إعادة تعيين الباسورد (الباسورد الجديد بيظهر مرة واحدة)، حذف نهائي بتأكيد يعرض أثره ورفض آخر Admin كرسالة جوه المودال، سجل عمليات لكل موظف، ومودال الكريدنشيالز مرة واحدة مع النسخ.
@@ -60,12 +66,12 @@
 ## البيانات والبنية
 
 - **Seed idempotent للحسابات التجريبية:** admin/sales/hr في `auth.users` + `profiles`.
-- **Migrations:** 001 (`messages.sources`)، 002 (RLS)، 003 (`audit_logs` + حالات المستندات + bucket خاص 20MB + policies)، 004 (`audit_logs.actor_id`/`documents.uploaded_by` → `ON DELETE SET NULL` + عمليات الموظفين في `audit_logs.action`)، **005 (ضمان نسخة Active واحدة: إصلاح المكرر + partial unique index) — اتنفّذ على Supabase.**
+- **Migrations:** 001 (`messages.sources`)، 002 (RLS)، 003 (`audit_logs` + حالات المستندات + bucket خاص 20MB + policies)، 004 (`audit_logs.actor_id`/`documents.uploaded_by` → `ON DELETE SET NULL` + عمليات الموظفين في `audit_logs.action`)، **005 (ضمان نسخة Active واحدة: إصلاح المكرر + partial unique index) — اتنفّذ على Supabase**، **006 (`it_tickets` + توسيع CHECKs بتاع `audit_logs` + RLS) — اتنفّذ على Supabase (2026-11-25)**، **007 (checkpointer tables بتاع LangGraph: `checkpoints`/`checkpoint_blobs`/`checkpoint_writes` + RLS) — اتنفّذ على Supabase (2026-11-25).**
 - **اعتماديات مثبتة:** إصدارات pypdf/python-docx/pdf/docx/frontmatter/splitters وreact-markdown/remark-gfm مسجلة في ملفات المتطلبات.
 
 ---
 
-**ملاحظة تحقق:** صفحات الإدارة والشات متحققة statically (lint + types + build) واختبارات الـbackend التشغيلية عدّت على Supabase الحقيقية؛ `scripts/test_employee_names.py` و`scripts/test_self_check.py` و`scripts/test_eval_metrics.py` بيغطوا الحالات الحدّية أوفلاين، و`scripts/test_active_version_constraint.py` (بيشتغل جوه transaction وبيعمل rollback) و`scripts/test_activation_rollback.py` (مسار الاستبدال) و`scripts/test_reprocess_rollback.py` (إعادة المعالجة على نفس الصف) بيغطوا ضمان النسخة الواحدة Active، والـwalkthrough البصري النهائي على المستخدم. self-check node متحقق منه أوفلاين — سلوكه على الموديل الحقيقي محتاج تجربة واعية بالـquota.
+**ملاحظة تحقق:** صفحات الإدارة والشات متحققة statically (lint + types + build) واختبارات الـbackend التشغيلية عدّت على Supabase الحقيقية؛ `scripts/test_employee_names.py` و`scripts/test_self_check.py` و`scripts/test_eval_metrics.py` و`scripts/test_query_rewrite.py` بيغطوا الحالات الحدّية أوفلاين، و`scripts/test_active_version_constraint.py` (بيشتغل جوه transaction وبيعمل rollback) و`scripts/test_activation_rollback.py` (مسار الاستبدال) و`scripts/test_reprocess_rollback.py` (إعادة المعالجة على نفس الصف) بيغطوا ضمان النسخة الواحدة Active، و`scripts/test_hitl_approval.py` بيغطي مسار الموافقة كامل على الداتابيز الحقيقية (LLM و/models متعمولهم patch — صفر quota)، والـwalkthrough البصري النهائي على المستخدم. self-check node متحقق منه أوفلاين — سلوكه على الموديل الحقيقي محتاج تجربة واعية بالـquota.
 
 ---
 
@@ -120,6 +126,81 @@
 - تفعيل نسختين متزامنتين لنفس المستند: التانية تترفض بـunique violation وتتعلّم `failed` — مقبول.
 - الـmigration لازم يتنفّذ على أي بيئة تانية (local/dev) — الكود بيمنع التكرار الجديد بس.
 
+## 2026-11-25 — Phase 2: إعادة صياغة السؤال + HITL (موافقة بشرية قبل tool)
+
+**اتنفّذ:**
+- `rewrite_question` node قبل الـcategory routing: سؤال متابع → سؤال مستقل، والـnodes اللي بعده بتقرا `standalone_question` عبر `_effective_question` (منطقها ما اتغيّرش). أول دور = صفر LLM calls، وفشل النداء/الـparse = السؤال الأصلي.
+- سجل tools (`app/agent/tools.py`): `ToolSpec` بـ`requires_approval`/`trigger_keywords`/`build_arguments`/`run`؛ `select_action` deterministic (بدون LLM call إضافي)؛ `tool_gate` هو الـnode الوحيد اللي بينفذ tool وبيسأل `interrupt()` قبل أي `requires_approval=True`.
+- `create_it_ticket` (mock): تذكرة في `it_tickets` + audit `create_it_ticket`/`it_ticket` في transaction واحدة؛ الـemployee_id من الـJWT (`state["user_id"]`) مش من arguments.
+- `POST /chat/{conversation_id}/approve` (`Command(resume={"approved": bool})`): ownership 404، pending check 409، lock لكل محادثة ضد double-resume، والنتيجة بتتحفظ كرسالة assistant. `/chat` بيرجع event `approval_required` (`{tool, arguments}`) ويحفظ سؤال الموظف بس، وأي `/chat` جديد على نفس المحادثة أثناء pending بيرجع 409 (مش بيكتب فوق الـcheckpoint).
+- `MemorySaver` (in-process) على الـgraph للـinterrupt بس؛ `thread_id` = `conversation_id` (بيتولّد قبل الـgraph، و`create_conversation` بقى يقبل id صريح).
+- `migrations/006_it_tickets.sql` (جدول + CHECKs + RLS) — **اتنفّذ على Supabase**.
+
+**الاختبارات (كلها عدّت):**
+- `scripts/test_query_rewrite.py`: 4/4 أوفلاين (LLM متعمول patch) — parse/fallback، اختيار tool، رسالة الإلغاء، وrewrite مع/بدون history.
+- `scripts/test_hitl_approval.py`: 6/6 على Supabase الحقيقية (LLM و/models متعمولهم patch) — موافقة (تذكرة + audit + رسالة)، إلغاء (مفيش تذكرة/audit)، 409 لسؤال جديد أثناء pending (والموافقة بعده لسه شغالة)، 409 للتكرار، 404 لمحادثة موظف تاني، 404 لمحادثة مش موجودة.
+- subset من `scripts/test_agent_routing.py` (`--only offline,hr_denial,not_found,memory`): 4/4 — الـmemory اتأكدت بعد إضافة `rewrite_question`، والـdenied/not_found اتأكدوا بعد إعادة تنظيم `/chat`.
+
+## 2026-11-25 — Durable checkpointer (AsyncPostgresSaver) + ownership verification
+
+**اللي اتغيّر:**
+- `MemorySaver` (in-process) → `AsyncPostgresSaver` من **`langgraph-checkpoint-postgres==3.2.1`** (+ `psycopg-pool==3.3.3`)، على نفس `DATABASE_URL` بتاع `app/db/session.py` (مفيش connection string تاني ولا credentials في الكود).
+- الـpool بيتفتح/يتقفل في FastAPI lifespan: `open_checkpointer`/`close_checkpointer` في `app/agent/graph.py`، مربوطين في `app/main.py`. `thread_id = conversation_id` زي ما هو، والـ`JsonPlusSerializer(allowed_msgpack_modules=...)` فاضل.
+- `build_graph(checkpointer=None)` للفحص الهيكلي (`test_self_check`)، و`get_compiled_graph()` بيرجّع الـgraph اللي الـlifespan فتحه (`RuntimeError` لو مش مفتوح).
+- Windows: `WindowsSelectorEventLoopPolicy` shim في `main.py` (psycopg async مش بيشتغل على ProactorEventLoop؛ `uvicorn --reload` بيستخدم selector أصلاً، ولينكس الإنتاج مش متأثر).
+- `chat.py`: `await stream.aclose()` على مسار الـinterrupt (مايفضلش async generator معلّق على الـpool).
+- **`migrations/007_langgraph_checkpoints.sql` — اتنفّذ على Supabase:** `checkpoint_migrations` + `checkpoints` + `checkpoint_blobs` + `checkpoint_writes` + indexes + `task_path` + v=0..9. **RLS مفعّل من غير policies** (anon/authenticated بيشوفوا 0 صفوف — اتأكد بـ`SET ROLE`؛ الـbackend `postgres` BYPASSRLS). الـmigration بيستخدم `CREATE INDEX` عادي بدل `CONCURRENTLY` (مكافئ على جداول جديدة وفاضية، وبيشتغل في SQL Editor).
+- `requirements.txt`: اتضاف `langgraph-checkpoint-postgres==3.2.1` و`psycopg-pool==3.3.3` (`pip check` نظيف).
+
+**الاختبارات (كلها عدّت):**
+- `scripts/test_checkpointer_restart.py` (جديد): phase 1 بيعمل pending interrupt (7 checkpoint rows في Postgres)، الخروج من الـapp بيقفل الـpool؛ phase 2 بيفتح pool + graph **جداد** (lifespan جديد) و`/approve` بيستأنف → تذكرة + audit + رسالة. ده سيناريو الـrestart الفعلي.
+- `scripts/test_hitl_approval.py`: **6/6** على الـcheckpointer الجديد — منها حالة الملكية المشدّدة: موظف تاني على محادثة فيها pending → 404، مفيش تذكرة، والـpending بيفضل للمالك اللي بيوافق بعده.
+- `scripts/test_self_check.py`: عدّى (`build_graph()` بدون checkpointer).
+
+**التحقق من الملكية (خطوة 2) — الإنفاذ مؤكد:**
+- `approve()` بينادي `_require_owned_conversation(user.user_id, conversation_id)` **قبل** أي `aget_state`/`ainvoke`.
+- `_require_owned_conversation` → `find_conversation` (`app/db/conversation_store.py:45-55`) بـSQL parameterized: `WHERE id = :conversation_id AND user_id = :user_id` → None لو مش بتاعة الموظف → 404.
+- الـ`user_id` جاي من الـJWT **المتحقق منه** (`verify_supabase_jwt`: signature + aud + iss، مش decode بس) عبر `sub` (`app/auth/dependencies.py:58-59`).
+- يعني موظف تاني بـauth صالح على `/chat/X/approve`: `find_conversation` بيرجع None → 404 قبل لمس الـcheckpoint، فالـresume عمره ما بيتنفذ لحسابه. الاختبار بيأكد 404 + مفيش تذكرة + الـpending بيفضل.
+
+## 2026-11-27 — Phase 4: تحقق الـreload + RAGAS حقيقي + LangSmith tracing
+
+**Part A — تحقق الـ`uvicorn --reload` traceback (أولاً):**
+- **النتيجة: الـ`--reload` benign — مفيش traceback.** instance جديد على 8001 بـ`--reload` بدأ نضيف: `Started reloader process ... using WatchFiles` → `Started server process` → `Application startup complete`، و`GET /models` رجع **HTTP 200** قبل وبعد reload حيّ (لمست `app/main.py`). المخرج الوحيد وقت الـreload هو `WARNING: WatchFiles detected changes ... Reloading...` — سلوك WatchFiles طبيعي.
+- **بس كشف التحقق عن fragility حقيقية (اتصلحت):** `uvicorn app.main:app` **من غير `--reload`** كان بيقع على ويندوز بـ`Psycopg cannot use the 'ProactorEventLoop'`. السبب الجذري: **uvicorn 0.54 بيعيد `ProactorEventLoop` كـloop factory على ويندوز بغضّ النظر عن الـevent loop policy** (اتأكد بـ`Config.get_loop_factory()`)، فالـpolicy في `app/main.py:24-25` (وقت الاستيراد) ما بتأثرش، والـ`--reload` كان بيشتغل بالصدفة (subprocess). ده بالظبط "المشكلة الحقيقية المتنكرة كضوضاء" اللي التاسك حذّر منها — بس النسخة بتاعتها الحقيقية كانت في مسار no-reload مش الـreload.
+- **الإصلاح:** `backend/run.py` جديد — بيجبر uvicorn يستخدم `SelectorEventLoop` ( بيتخطّى `get_loop_factory` على ويندوز) قبل ما الـloop يتعمل. اتأكد: `python run.py` (من غير reload) بيبدأ نضيف و`/models` → 200. الـ`--reload` لسه شغال زي ما هو، والـpolicy في `main.py` فضلت (بلا ضرر، بتغطي TestClient/sync).
+- **تنظيف بيئة:** كان فيه `uvicorn --reload` قديم على 8000 (PID 25672) و`next dev` على 3000 (PID 26748) — اتعرف عليهم واستخدمت instance جديد على 8001 بدل إعادة استخدام القديم.
+
+**Part B.1 — RAGAS حقيقي (مش retrieval ranking):**
+- **باغ اتصلح في الـharness:** `final_state = chunk` جوه `_run_stream` كان بيخلق local (ناقص `nonlocal`) فالـcontexts دايمًا 0 — اتصلح بـ`nonlocal final_state`. النتيجة: contexts بقت 5 فعلية.
+- **تغيير الموديلات:** `google/gemma-4-31b-it:free` كان بيرجع 429 من الـshared pool بتاع المزوّد؛ التوليد بقى `baidu/ernie-5.5-flash-preview:free` والقاضي `nvidia/nemotron-3-ultra-550b-a55b:free`.
+- **أرقام مقيسة فعلية (subset = PP-01، PP-03):** PP-01: faithfulness 1.0 / answer_relevancy 0.927 / context_precision 1.0 / context_recall 1.0. PP-03: 1.0 / 0.816 / 0.5 / 1.0.
+- **التكلفة الفعلية:** 20 طلب OpenRouter (11 لـPP-01 + 9 لـPP-03) من أصل 50 → المتبقي 5، مش كفاية لـCI-01 (~9)، فالـsubset اتوقف عند سؤالين حقيقيين (مش تخمين). النتائج في `backend/eval/ragas_results.json`، والتفاصيل في `docs/Evaluation.md §2`.
+- **تحسين التكلفة (لإكمال الـset):** القاضي اتنقل من OpenRouter لـ**Gemini free tier** (`gemini-3.8-flash`)، فالتكلفة على OpenRouter بقت **1 طلب/سؤال (التوليد بس)** بدل ~11. الـjudge اتأكد (Faithfulness smoke = 1.0). الـ34 كامل بقى ~34 طلب (يدخل في حد اليوم بعد الضبط).
+- **CI-01 (آخر حالة reference):** pending — حصة OpenRouter النهاردة خلصت (0/50). **اتجدول auto-run بعد إعادة الضبط (00:20 UTC)** لإكمال الـ3/3 وتحديث الـdocs.
+- **تحسينات الـharness:** `--ids` flag لتشغيل أسئلة محددة، ودمج النتائج مع الملف القديم بدل المسح، ومسارات relative بدل hardcoded.
+
+**Part B.2 — LangSmith tracing:**
+- **القرار:** LangSmith (مش Langfuse) — `langsmith` مثبت أصلاً وتكامل LangGraph native (env vars بس، صفر كود graph)، free 5k traces/شهر. اتوثّق في `Tech-Stack.md §7` (كان "يتحدد لاحقاً").
+- **التوصيل:** env-driven (`LANGSMITH_TRACING`/`LANGSMITH_API_KEY`/`LANGSMITH_PROJECT`) — LangGraph بيبعت trace تلقائي لكل turn (كل node ظاهر + الـinterrupt). اتضاف لـ`.env.example` (مقفول افتراضياً).
+- **فحص حساسية (llm-security):** الـ`AgentState` فيه `user_id` (UUID من الـJWT المتحقق منه، مش token)، `role`، السؤال/الرد (بيانات وهمية)، `conversation_id`، `model` (اسم). **مفيش auth tokens ولا API keys ولا PII حقيقي** في الـtrace payloads.
+- **المشي اليدوي (walkthrough) — تم (2026-11-27):** بعد توفير `LANGSMITH_API_KEY` وتفعيل `LANGSMITH_TRACING=true`، instance جديد على 8001 بـ`--reload` + login admin demo + `/chat` turn واحد → HTTP 200. الـtrace ظهر كامل على لوحة LangSmith (project `company-ai-assistant`) بـ13 run، كل node خطوة مستقلة وكلها success: `LangGraph` → `load_history` → `rewrite_question` → `decide_category` → `check_permission` → `select_action` → `retrieve` → `self_check` → `respond` (+ routing nodes). فحص الحساسية: مفيش tokens/PII في الـstate.
+
+**ملفات اتعملت/اتعدلت:**
+- `backend/scripts/evaluate_ragas.py` — إصلاح nonlocal bug + موديلات + `--ids` + دمج + مسارات relative.
+- `backend/eval/ragas_results.json` — نتائج RAGAS الحقيقية (سؤالين).
+- `docs/Evaluation.md` — قسم RAGAS الحقيقي + التكلفة الفعلية.
+- `docs/Tech-Stack.md` — §7 LangSmith قرار نهائي.
+- `backend/.env.example` — متغيرات LangSmith الثلاثة.
+- `backend/run.py` — مشغّل محلي بيجبر SelectorEventLoop على ويندوز (بيصلّح no-reload).
+
+**الحالة:** ✅ Part A (reload benign + no-reload fragility اتصلحت بـrun.py) + Part B.1 (RAGAS حقيقي) + Part B.2 (LangSmith توصيل + walkthrough تم على اللوحة).
+
+---
+
 ## Backlog — مشاكل معروفة مؤجلة
 
 - **ترتيب شاشة المستندات بعد التعطيل (`updated_at`):** تعطيل نسخة بيحدّث `updated_at` (`set_document_status` و`activate_document_version`)، فالنسخة القديمة (الآن Inactive) بتطلع فوق النسخة الحالية Active في قائمة إدارة المستندات (`ORDER BY d.updated_at DESC` في `document_store.list_documents`). ده مش جزء من ضمان النسخة الواحدة — سلوك متوارث. الحل المطلوب واحد من: عدم تحديث `updated_at` عند التعطيل، أو الترتيب بـ`created_at`/`version` بدل `updated_at`.
+- **race بين طلبات `/chat` المتزامنة على نفس المحادثة:** `_reject_if_pending_approval` (في `app/api/chat.py`) بيعمل `aget_state` قراية بس، فطلبين `/chat` متزامنين على نفس المحادثة ممكن يعدّوا الفحص قبل ما أي واحد فيهم يسجّل pending interrupt، والتاني يكتب فوق checkpoint الأول (الموافقة الأولى بتضيع). الـ`asyncio.Lock` الحالي بيحمي `/approve` بس، مش الـturn كله. الحل: قفل لكل thread حوالين الـ`/chat` turn (in-process) + قفل DB advisory بـ`thread_id` (multi-worker)، أو كتابة شرطية (compare-and-set) على الـcheckpoint. مش متغطّى باختبار حالي.
+- **retention/تنظيف الـcheckpoints (مفيش TTL):** جداول LangGraph الأربعة من migration 007 (`checkpoint_migrations` و`checkpoints` و`checkpoint_blobs` و`checkpoint_writes`) مفيهاش آلية تنظيف؛ checkpoints المحادثات المحلولة أو المتروكة بتتراكم بلا حد، بما فيها نص المحادثة و`retrieved_chunks`. ده قرار مقبول ومحدود النطاق لحجم مشروع portfolio ده، مش سهو. الحل الفعلي لاحقاً يبقى job دوري يمسح بيانات الـcheckpoints للمحادثات بعد N يوم من حلّها (مع تنظيف الجداول التابعة لنفس `thread_id`)؛ مش هيتنفّذ دلوقتي.
+- **Windows event-loop shim:** الشيم في `backend/app/main.py` موجود لأن التطوير المحلي بيحصل على Windows؛ وده تذكير إن بالمشروع glue code خاص بمنصة معينة، ويستاهل مراجعة افتراضات Windows الأخرى لو اتراجع deployment environment مستقبلاً.

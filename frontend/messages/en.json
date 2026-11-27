@@ -65,6 +65,29 @@
       "label": "Sources",
       "sourceTitle": "{title} — version {version}"
     },
+    "approval": {
+      "title": "Review this IT support ticket",
+      "recoveryTitle": "A request may still be awaiting your decision",
+      "recoveryDescription": "Its details aren't available in this chat view. You can safely cancel it, or open another conversation.",
+      "subject": "Subject",
+      "description": "Description",
+      "missingSubject": "No subject provided",
+      "missingDescription": "No description provided",
+      "unsupported": "This action can't be reviewed here. Don't approve it in chat; contact support.",
+      "unsupportedTitle": "This action needs attention",
+      "approve": "Approve and create ticket",
+      "approving": "Creating the ticket…",
+      "cancel": "Cancel request",
+      "cancelling": "Cancelling the request…",
+      "cancelled": "Request cancelled",
+      "inputDisabled": "Resolve the pending approval above before sending another message.",
+      "errors": {
+        "conflict": "This request is no longer waiting for approval. The conversation has been updated.",
+        "notFound": "This conversation doesn't exist or isn't yours. You can't approve this request.",
+        "refreshFailed": "This request may already be handled, but the conversation couldn't be refreshed. Reload it to check its status.",
+        "failed": "Couldn't submit your decision. Try again."
+      }
+    },
     "errors": {
       "model": "The model failed to answer — try sending the question again.",
       "conversationNotFound": "This conversation doesn't exist or isn't yours.",

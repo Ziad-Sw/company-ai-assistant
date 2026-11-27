@@ -1,4 +1,11 @@
-import type { ChatSource } from "./api/chat";
+import type { ChatApprovalDecision, ChatApprovalRequest, ChatSource } from "./api/chat";
+
+export type PendingChatApproval = ChatApprovalRequest & {
+  status: "pending" | "resolving" | "blocked";
+  decision?: ChatApprovalDecision;
+  error?: "notFound" | "refreshFailed" | "failed";
+  recoveryOnly?: boolean;
+};
 
 /** رسالة في واجهة الشات — جاية من الـhistory أو live من الـstream. */
 export type ChatMessage = {
@@ -7,6 +14,8 @@ export type ChatMessage = {
   content: string;
   /** null = لسه مفيش sources (streaming أو رسالة user أو فشل قبل الـdone). */
   sources: ChatSource[] | null;
-  /** حالة خاصة للـassistant — denied ببتعرض كرسالة رفض وerror كملاحظة خطأ. */
-  state?: "denied" | "error";
+  /** حالة خاصة للـassistant — denied للرفض وcancelled لرسالة إلغاء الإجراء. */
+  state?: "denied" | "error" | "cancelled";
+  /** طلب موافقة وصل من event: approval_required، ويُعرض داخل فقاعة المساعد. */
+  approval?: PendingChatApproval;
 };

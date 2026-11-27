@@ -6,12 +6,19 @@ import { useTranslations } from "next-intl";
 import { MessageBubble } from "./MessageBubble";
 
 import type { ChatMessage } from "../types";
+import type { ChatApprovalDecision } from "../api/chat";
 
 /**
  * قائمة الرسايل مع auto-scroll لآخر رسالة — role=log عشان الـscreen reader
  * يعلن الرسايل الجديدة (الـaria-live=polite جواها).
  */
-export function MessageList({ messages }: { messages: ChatMessage[] }) {
+export function MessageList({
+  messages,
+  onApprovalDecision,
+}: {
+  messages: ChatMessage[];
+  onApprovalDecision: (messageId: string, decision: ChatApprovalDecision) => void;
+}) {
   const t = useTranslations("chat");
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -29,7 +36,11 @@ export function MessageList({ messages }: { messages: ChatMessage[] }) {
     >
       <div className="mx-auto flex max-w-3xl flex-col gap-3">
         {messages.map((message) => (
-          <MessageBubble key={message.id} message={message} />
+          <MessageBubble
+            key={message.id}
+            message={message}
+            onApprovalDecision={onApprovalDecision}
+          />
         ))}
       </div>
     </div>

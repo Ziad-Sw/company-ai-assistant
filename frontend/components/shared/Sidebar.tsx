@@ -84,7 +84,7 @@ export function Sidebar({ open, collapsed, onClose, onCollapse }: SidebarProps) 
           <button
             type="button"
             onClick={onCollapse}
-            aria-label={t("sidebar.collapseSidebar")}
+            aria-label={tSidebar("collapseSidebar")}
             aria-expanded={!collapsed}
             className="hidden md:flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-muted
               hover:bg-primary-subtle hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-primary/30"

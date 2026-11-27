@@ -2,15 +2,33 @@
 FastAPI app — نقطة الدخول للـbackend.
 
 التشغيل (من فولدر backend/، والـvenv مفعّلة):
-    uvicorn app.main:app --reload
+    uvicorn app.main:app --reload        # dev (شغال على ويندوز بالصدفة — subprocess)
+    python run.py                        # بينفّذ بدون reload، بيجبر SelectorLoop على ويندوز
+
+ملاحظة: uvicorn 0.54 على ويندوز بيعمل ProactorEventLoop افتراضياً (بغضّ النظر عن
+الـpolicy)، والـcheckpointer (psycopg async) محتاج Selector — فمسار no-reload العادي
+بيتعطّل؛ `run.py` بيتخطّى الـloop factory ويجبر Selector. الـ`--reload` بيشتغل لأن
+الـsubprocess بيعيد الاستيراد.
 """
+
+import asyncio
+import os
+import sys
+from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.agent.graph import close_checkpointer, open_checkpointer
 from app.api import admin_documents, admin_employees, chat, conversations, me, models
 from app.core.config import get_settings
+
+# psycopg async (الـcheckpointer) مش بيشتغل على ProactorEventLoop الافتراضي في
+# ويندوز — لازم SelectorEventLoop. uvicorn --reload بيستخدم selector أصلاً
+# (subprocess)، وده بيغطي TestClient وأي loop بيتعمل بعد الاستيراد. لينكس مفيش تغيير.
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 # session.py وsupabase_client.py وembeddings.py بيقروا الـkeys من os.environ
 # مباشرة (lazy، أول request)، فلازم الـ.env يتحمّل هنا. config.py بيقرا الـ.env لوحده.
@@ -21,7 +39,18 @@ get_settings()
 
 FRONTEND_DEV_ORIGIN = "http://localhost:3000"
 
-app = FastAPI(title="Company AI Assistant API")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """الـcheckpointer pool بيتفتح مع الـapp ويتقفل معاه (fail fast لو الداتابيز مش متاحة)."""
+    await open_checkpointer()
+    try:
+        yield
+    finally:
+        await close_checkpointer()
+
+
+app = FastAPI(title="Company AI Assistant API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

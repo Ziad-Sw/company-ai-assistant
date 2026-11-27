@@ -36,6 +36,7 @@ from app.agent.nodes import check_permission, parse_decided_category
 from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.llm.prompts import NOT_FOUND_MESSAGE
+from scripts._test_cleanup import delete_checkpoints
 from scripts.demo_auth import login_all
 
 # موديل محدد ومسمّى للنتايج الـdeterministic — ده للـاختبار بس، وGET /models
@@ -356,6 +357,8 @@ def delete_created_conversations() -> None:
             session.execute(
                 text("DELETE FROM public.conversations WHERE id = :id"), {"id": conversation_id}
             )
+    for conversation_id in created_conversation_ids:
+        delete_checkpoints(conversation_id)
 
 
 def run_cases(client: TestClient, tokens: dict[str, str], only: set[str] | None = None) -> int:

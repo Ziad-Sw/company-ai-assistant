@@ -42,7 +42,10 @@ export default function NewChatPage() {
         </div>
       ) : (
         <div className="min-h-0 flex-1">
-          <MessageList messages={chat.messages} />
+          <MessageList
+            messages={chat.messages}
+            onApprovalDecision={chat.resolveApproval}
+          />
         </div>
       )}
       <ChatComposer
@@ -51,6 +54,7 @@ export default function NewChatPage() {
         selectedModel={models.selectedModel}
         onSelectModel={models.setSelectedModel}
         isStreaming={chat.isStreaming}
+        approvalPending={chat.approvalPending}
         onSend={chat.sendMessage}
         notice={chat.notice}
       />

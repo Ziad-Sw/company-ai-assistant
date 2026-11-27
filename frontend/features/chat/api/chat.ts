@@ -1,4 +1,4 @@
-import { apiFetch, ApiError } from "@/lib/api/client";
+import { apiFetch, ApiError, errorMessageFrom } from "@/lib/api/client";
 
 /** مصدر الإجابة زي ما /chat بيرجّعه في event: done — من backend/app/api/chat.py. */
 export type ChatSource = {
@@ -10,12 +10,25 @@ export type ChatSource = {
   similarity_score: number;
 };
 
+export type ChatApprovalRequest = {
+  tool: string;
+  arguments: Record<string, unknown>;
+};
+
+export type ChatApprovalResponse = {
+  message: string;
+  sources: ChatSource[];
+};
+
+export type ChatApprovalDecision = "approve" | "cancel";
+
 /** Events الـSSE بتوع POST /chat — الـdata في كل event JSON في سطر واحد. */
 export type ChatStreamEvent =
   | { type: "token"; text: string }
   | { type: "done"; sources: ChatSource[] }
   | { type: "denied"; message: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | ({ type: "approval_required" } & ChatApprovalRequest);
 
 export type StreamChatParams = {
   message: string;
@@ -23,7 +36,73 @@ export type StreamChatParams = {
   conversationId: string | null;
   signal: AbortSignal;
   onEvent: (event: ChatStreamEvent) => void;
+  onConversationId?: (conversationId: string) => void;
 };
+
+function isRecord(candidate: unknown): candidate is Record<string, unknown> {
+  return typeof candidate === "object" && candidate !== null && !Array.isArray(candidate);
+}
+
+function isChatSource(candidate: unknown): candidate is ChatSource {
+  if (!isRecord(candidate)) return false;
+  return (
+    typeof candidate.chunk_id === "string" &&
+    typeof candidate.doc_id === "string" &&
+    typeof candidate.doc_title === "string" &&
+    typeof candidate.version === "string" &&
+    typeof candidate.similarity_score === "number"
+  );
+}
+
+function parseSources(sourcePayload: unknown): ChatSource[] {
+  if (!Array.isArray(sourcePayload) || !sourcePayload.every(isChatSource)) {
+    throw new ApiError(502, "The chat API returned an invalid sources payload.");
+  }
+  return sourcePayload;
+}
+
+function parseSsePayload(serializedPayload: string): Record<string, unknown> {
+  let decodedPayload: unknown;
+  try {
+    decodedPayload = JSON.parse(serializedPayload);
+  } catch {
+    throw new ApiError(502, "The chat API sent malformed event data.");
+  }
+  if (!isRecord(decodedPayload)) {
+    throw new ApiError(502, "The chat API sent an invalid event payload.");
+  }
+  return decodedPayload;
+}
+
+function parseChatEvent(eventName: string, serializedPayload: string): ChatStreamEvent | null {
+  const payload = parseSsePayload(serializedPayload);
+  switch (eventName) {
+    case "token":
+      if (typeof payload.text !== "string") {
+        throw new ApiError(502, "The chat API sent an invalid token event.");
+      }
+      return { type: "token", text: payload.text };
+    case "done":
+      return { type: "done", sources: parseSources(payload.sources) };
+    case "denied":
+    case "error":
+      if (typeof payload.message !== "string") {
+        throw new ApiError(502, "The chat API sent an invalid message event.");
+      }
+      return { type: eventName, message: payload.message };
+    case "approval_required":
+      if (typeof payload.tool !== "string" || !isRecord(payload.arguments)) {
+        throw new ApiError(502, "The chat API returned an invalid approval request.");
+      }
+      return {
+        type: "approval_required",
+        tool: payload.tool,
+        arguments: payload.arguments,
+      };
+    default:
+      return null;
+  }
+}
 
 /** زوج event/data من block واحد في الـstream. */
 function parseSseBlock(block: string): { event: string; data: string } | null {
@@ -49,6 +128,7 @@ export async function streamChat({
   conversationId,
   signal,
   onEvent,
+  onConversationId,
 }: StreamChatParams): Promise<{ conversationId: string | null }> {
   const response = await apiFetch("/chat", {
     method: "POST",
@@ -65,6 +145,7 @@ export async function streamChat({
   }
 
   const newConversationId = response.headers.get("X-Conversation-Id");
+  if (newConversationId) onConversationId?.(newConversationId);
   const body = response.body;
   if (!body) {
     throw new ApiError(500, "الرد مفيهوش stream — مش قادرين نعرض الإجابة.");
@@ -84,26 +165,8 @@ export async function streamChat({
       for (const block of blocks) {
         const parsed = parseSseBlock(block);
         if (!parsed) continue;
-        let payload: Record<string, unknown>;
-        try {
-          payload = JSON.parse(parsed.data) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        switch (parsed.event) {
-          case "token":
-            onEvent({ type: "token", text: String(payload.text ?? "") });
-            break;
-          case "done":
-            onEvent({ type: "done", sources: (payload.sources as ChatSource[]) ?? [] });
-            break;
-          case "denied":
-            onEvent({ type: "denied", message: String(payload.message ?? "") });
-            break;
-          case "error":
-            onEvent({ type: "error", message: String(payload.message ?? "") });
-            break;
-        }
+        const chatEvent = parseChatEvent(parsed.event, parsed.data);
+        if (chatEvent) onEvent(chatEvent);
       }
     }
   } finally {
@@ -111,4 +174,34 @@ export async function streamChat({
   }
 
   return { conversationId: newConversationId };
+}
+
+export async function resolveChatApproval(
+  conversationId: string,
+  decision: ChatApprovalDecision
+): Promise<ChatApprovalResponse> {
+  const response = await apiFetch(`/chat/${encodeURIComponent(conversationId)}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ approved: decision === "approve" }),
+  });
+
+  if (!response.ok) {
+    throw new ApiError(response.status, await errorMessageFrom(response));
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new ApiError(502, "The approval API returned invalid JSON.");
+  }
+
+  if (!isRecord(payload) || typeof payload.message !== "string") {
+    throw new ApiError(502, "The approval API returned an invalid response.");
+  }
+
+  return {
+    message: payload.message,
+    sources: parseSources(payload.sources),
+  };
 }
