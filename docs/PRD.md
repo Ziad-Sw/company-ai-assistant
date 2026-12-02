@@ -238,7 +238,7 @@
 | **2** | Agent كامل بـLangGraph: category routing، query rewriting، self-check للإجابة، memory للمحادثة، HITL interrupt | agent بقرارات agentic حقيقية |
 | **3** | Document Management + Manage Employees (واجهات الـAdmin) | إدارة كاملة من غير تدخل يدوي في الداتابيز |
 | **4** | Evaluation + Observability: golden dataset، RAGAS، tracing | تقرير أرقام قبل/بعد |
-| **5** | Production polish: guardrails، نشر live، README + architecture diagram + demo video | مشروع جاهز للـPortfolio |
+| **5** | Production polish: نشر live، README + architecture diagram + demo video | مشروع جاهز للـPortfolio |
 
 ## 12. Risks & Open Assumptions
 
@@ -247,3 +247,4 @@
 - **تغيّر الموديلات المجانية:** بتتغير وتختفي بدون إنذار — الـdropdown لازم يتعامل مع الحالة دي بشكل مرن
 - **دقة اختيار الـcategory من الـagent:** محتاج اختبار فعلي على أسئلة غامضة (سؤال ممكن يخص أكتر من category)
 - **توليد الباسورد وعرضه يدوياً (Add Employee / Reset Password):** ده تبسيط مقصود لمشروع الـPortfolio، والـAdmin بيشوف الباسورد لحظياً. في شركة حقيقية الممارسة الأصح هي **invite-by-email flow**: الـAdmin يدخل بس اسم وإيميل حقيقي للموظف، والنظام يبعت لينك دعوة صالح لمدة محدودة، والموظف يحط الباسورد بنفسه من غير ما الـAdmin يشوفه خالص (Supabase عنده `inviteUserByEmail()` جاهزة لده)
+- **إسقاط الـGuardrails من نطاق Phase 5 (قرار متعمّد):** المشروع مبني ببيانات demo وهمية بالكامل ومفيش موظفين حقيقيين، فطبقة guardrails إضافية (rate-limiting / prompt-injection filtering) ملهاش جمهور فعلي تحميه وتم إسقاطها عمداً.

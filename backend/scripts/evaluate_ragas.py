@@ -56,7 +56,7 @@ REFERENCES_PATH = BACKEND / "eval" / "ragas_references.json"
 # موديل مجاني للتوليد (الذي يقيمه هذا السكريبت) وموديل للقاضي.
 # التوليد عبر OpenRouter (المسار الحقيقي للـagent) = 1 طلب/سؤال.
 # القاضي عبر Gemini (free tier منفصل، لا يُحسب من حد OpenRouter) لتوفير الحصة.
-GEN_MODEL = "baidu/ernie-5.5-flash-preview:free"
+GEN_MODEL = "nvidia/nemotron-3.5-lightning:free"
 JUDGE_MODEL = "gemini-3.8-flash"
 
 SUBSET_IDS = ["PP-01", "PP-03", "CI-01"]

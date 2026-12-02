@@ -227,6 +227,29 @@
 
 ---
 
+## 2026-12-02 — Phase 5: تجهيز النشر الإنتاجي (Deployment Prep — Artifacts & Docs)
+
+**تم:**
+- حسم قرارين معلقين: إسقاط الـguardrails عمداً من نطاق Phase 5 (`PRD.md` §11 و§12)، واعتماد **Render** لاستضافة الـbackend مع توثيق الـcold-start بعد 15 دقيقة خمول (`Tech-Stack.md` §8).
+- إضافة `render.yaml` لتشغيل الـbackend على Linux بـ`uvicorn app.main:app --host 0.0.0.0 --port $PORT` (بدون `run.py` الخاص بويندوز)، وإضافة `GET /health` ودعم `CORS_ORIGINS` في `backend/app/main.py` و`backend/.env.example`.
+- التحقق من إعدادات Vercel للـfrontend (`frontend/next.config.ts` لا يحتاج `vercel.json`؛ يكفي ضبط Root Directory على `frontend` وإضافة متغيرات `NEXT_PUBLIC_*`).
+- إنشاء `README.md` في الجذر (وصف المشروع، ما يثبته للـreviewer، ملخص الـstack، خطوات التشغيل المحلي، وplaceholders للـLive Demo وDemo Video) و`docs/Architecture.md` بمخطط Mermaid للمسار الكامل (Auth + LangGraph + HITL + pgvector).
+- إضافة `.github/workflows/ci.yml` لتشغيل `ruff` والاختبارات الأوفلاين (`test_eval_metrics`، `test_employee_names`، `test_self_check`) للـbackend، و`npm run lint` + `npm run build` للـfrontend.
+
+**ملفات اتعملت/اتعدلت:**
+- `docs/PRD.md` — إزالة guardrails من Phase 5 وتوضيح السبب في §12
+- `docs/Tech-Stack.md` — تثبيت Render كخيار نهائي في §8 مع توثيق trade-off الـcold start
+- `render.yaml` — إعدادات Render Web Service للـFastAPI backend
+- `backend/app/main.py` — إضافة `CORS_ORIGINS` وendpoint `/health`
+- `backend/.env.example` — توثيق `CORS_ORIGINS`
+- `README.md` — README رئيسي للمشروع
+- `docs/Architecture.md` — مخطط Mermaid للبنية الفعلية
+- `.github/workflows/ci.yml` — GitHub Actions CI workflow
+
+**الحالة:** ✅ تم (تجهيز الملفات والتوثيق فقط — النشر الفعلي يدوي عبر Render/Vercel)
+
+---
+
 ## Backlog — مشاكل معروفة مؤجلة
 
 - **ترتيب شاشة المستندات بعد التعطيل (`updated_at`):** تعطيل نسخة بيحدّث `updated_at` (`set_document_status` و`activate_document_version`)، فالنسخة القديمة (الآن Inactive) بتطلع فوق النسخة الحالية Active في قائمة إدارة المستندات (`ORDER BY d.updated_at DESC` في `document_store.list_documents`). ده مش جزء من ضمان النسخة الواحدة — سلوك متوارث. الحل المطلوب واحد من: عدم تحديث `updated_at` عند التعطيل، أو الترتيب بـ`created_at`/`version` بدل `updated_at`.

@@ -167,7 +167,7 @@
 
 **Live deployment** (رابط شغال، مش Docker محلي بس):
 - Frontend: Vercel
-- Backend: Railway أو Render
+- Backend: **Render** (القرار النهائي) — الطبقة المجانية في Render مجانية حقيقية ومستمرة ومناسبة لمشروع Portfolio زياراته متقطعة؛ تأخير الـcold start بعد 15 دقيقة خمول مقبول وموثّق كـtrade-off مقصود.
 - Database: Supabase (hosted أصلاً)
 
 ## 9. Folder Structure

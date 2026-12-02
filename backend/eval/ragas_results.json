@@ -1,10 +1,10 @@
 {
-  "judge_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
-  "generation_model": "baidu/ernie-5.5-flash-preview:free",
-  "openrouter_used_before": 36,
-  "openrouter_used_after": 45,
-  "openrouter_calls_used": 9,
-  "questions": 2,
+  "judge_model": "gemini-3.8-flash",
+  "generation_model": "nvidia/nemotron-3.5-lightning:free",
+  "openrouter_used_before": 10,
+  "openrouter_used_after": 12,
+  "openrouter_calls_used": 2,
+  "questions": 3,
   "results": [
     {
       "id": "PP-01",
@@ -21,6 +21,15 @@
       "answer_relevancy": 0.8157015822621307,
       "context_precision": 0.49999999995,
       "context_recall": 1.0
+    },
+    {
+      "id": "CI-01",
+      "question": "الشركة اتأسست سنة كام؟",
+      "faithfulness": null,
+      "answer_relevancy": null,
+      "context_precision": null,
+      "context_recall": null,
+      "error": "429 RESOURCE_EXHAUSTED on gemini-3.8-flash: GenerateRequestsPerDayPerProjectPerModel-FreeTier quota exceeded (limit: 20 requests/day). Retry in ~13h16m."
     }
   ]
 }

@@ -40,6 +40,13 @@ get_settings()
 FRONTEND_DEV_ORIGIN = "http://localhost:3000"
 
 
+def _allowed_origins() -> list[str]:
+    """Comma-separated CORS_ORIGINS env var; falls back to local Next.js dev origin."""
+    raw = os.environ.get("CORS_ORIGINS", "")
+    origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    return origins or [FRONTEND_DEV_ORIGIN]
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """الـcheckpointer pool بيتفتح مع الـapp ويتقفل معاه (fail fast لو الداتابيز مش متاحة)."""
@@ -54,13 +61,19 @@ app = FastAPI(title="Company AI Assistant API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[FRONTEND_DEV_ORIGIN],
+    allow_origins=_allowed_origins(),
     # PATCH/DELETE لـendpoints إدارة المستندات (Phase 3 — PRD 10.5).
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
     # من غيرها الـbrowser مش هيسمح للـfrontend يقرا الـconversation_id بتاع المحادثة الجديدة.
     expose_headers=["X-Conversation-Id"],
 )
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    """Lightweight liveness probe for Render."""
+    return {"status": "ok"}
 
 app.include_router(chat.router)
 app.include_router(conversations.router)
