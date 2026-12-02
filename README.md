@@ -23,7 +23,7 @@ Employees waste time searching across scattered documents (payment plans, proper
 - **Frontend:** Next.js (App Router), TypeScript, Tailwind CSS, Zustand, `next-intl` (EN/AR), `@supabase/supabase-js`
 - **Backend:** FastAPI, Uvicorn, LangGraph (`AsyncPostgresSaver`), LangChain, SQLAlchemy + `psycopg`, OpenRouter (free-tier LLMs), Gemini Embeddings
 - **Database & Auth:** Supabase (Hosted Postgres + `pgvector` + Supabase Auth JWT)
-- **Deployment:** Vercel (Frontend) + Render (Backend) + Supabase (Database/Auth)
+- **Deployment:** Vercel (Frontend) + Railway (Backend) + Supabase (Database/Auth)
 
 See [docs/Tech-Stack.md](docs/Tech-Stack.md) for the full technical specification and [docs/Architecture.md](docs/Architecture.md) for the system architecture diagram.
 

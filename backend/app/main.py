@@ -72,7 +72,7 @@ app.add_middleware(
 
 @app.get("/health")
 async def health() -> dict[str, str]:
-    """Lightweight liveness probe for Render."""
+    """Lightweight liveness probe for Railway."""
     return {"status": "ok"}
 
 app.include_router(chat.router)

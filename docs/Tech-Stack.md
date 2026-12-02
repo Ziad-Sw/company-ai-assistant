@@ -167,8 +167,10 @@
 
 **Live deployment** (رابط شغال، مش Docker محلي بس):
 - Frontend: Vercel
-- Backend: **Render** (القرار النهائي) — الطبقة المجانية في Render مجانية حقيقية ومستمرة ومناسبة لمشروع Portfolio زياراته متقطعة؛ تأخير الـcold start بعد 15 دقيقة خمول مقبول وموثّق كـtrade-off مقصود.
+- Backend: **Railway** (القرار النهائي) — **مفيش كارت مطلوب** وقت التسجيل (على عكس Render اللي بدأ يطلب كارت أثناء محاولة النشر في المشروع ده)، وبيتبني Python natively **من غير Docker** (Railpack بيكتشف `requirements.txt`). الـRoot Directory بيتظبط على `backend`، والـstart command في `backend/Procfile` (Railpack بيكتشفه تلقائياً — مش محتاجين `railway.json`، وده deprecated ومش بيتقرأ للـservices الجديدة أصلاً).
 - Database: Supabase (hosted أصلاً)
+
+> **الـFree tier — trade-off مقصود:** الـFree في Railway رصيد usage-based مش free tier غير محدود — **$5 لأول 30 يوم** (Trial)، وبعدها حوالي **$1/شهر**. ده مقبول لمشروع Portfolio زياراته متقطعة ومش 24/7، بس معناه إن الخدمة **لازم تنام وقت الخمول** (Serverless / App-Sleeping) عشان تفضل جوه الرصيد المجاني، وأول طلب بعد النوم بيدفع تكلفة cold start.
 
 ## 9. Folder Structure
 

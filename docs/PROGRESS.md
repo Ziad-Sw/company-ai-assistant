@@ -250,6 +250,26 @@
 
 ---
 
+## 2026-12-03 — Render → Railway (تغيير هدف استضافة الـbackend)
+
+**تم:**
+- استبدال Render بـRailway: **مفيش كارت مطلوب** عند التسجيل (Render بدأ يطلب كارت أثناء محاولة النشر في المشروع ده)، وبناء Python أصلي **من غير Docker**.
+- حذف `render.yaml`، وإضافة `backend/Procfile` لضبط الـstart command (`uvicorn app.main:app --host 0.0.0.0 --port $PORT`). Railpack بيكتشف `requirements.txt` تلقائياً لكن **مش بيستنتج** الـstart command الصحيح (مفيش `main.py` في جذر `backend/`)، فالملف ضروري فعلاً. اخترنا `Procfile` مش `railway.json`: الـConfig as Code (`railway.json`/`railway.toml`) بقى deprecated ومش بيتقرأ للـservices الجديدة، بينما Railpack بيكتشف الـProcfile تلقائياً. الـhealthcheck اختياري من Dashboard (Deploy → Healthcheck Path = `/health`).
+- توثيق trade-off الـFree tier (رصيد usage-based: $5 لأول 30 يوم ثم ~$1/شهر) والحاجة لـServerless/sleep وقت الخمول في `Tech-Stack.md` §8، وتحديث `README.md`، وتصحيح docstring الـ`/health`.
+- تأكيد إن `.env.example` وCORS/env في `backend/app/main.py` **منصّة-agnostic**: مجرد متغيرات بيئة بيقراها FastAPI، مفيش أي افتراض خاص بـRender.
+
+**ملفات اتعملت/اتعدلت:**
+- `render.yaml` — محذوف
+- `backend/Procfile` — جديد: start command (Railpack يكتشفه تلقائياً)
+- `docs/Tech-Stack.md` — §8 بقى Railway + trade-off الـfree credit
+- `README.md` — Railway بدل Render
+- `backend/app/main.py` — docstring الـhealth لـRailway
+- `docs/PROGRESS.md` — entry ده
+
+**الحالة:** ✅ تم (docs/config فقط — نشر Railway الفعلي يدوي)
+
+---
+
 ## Backlog — مشاكل معروفة مؤجلة
 
 - **ترتيب شاشة المستندات بعد التعطيل (`updated_at`):** تعطيل نسخة بيحدّث `updated_at` (`set_document_status` و`activate_document_version`)، فالنسخة القديمة (الآن Inactive) بتطلع فوق النسخة الحالية Active في قائمة إدارة المستندات (`ORDER BY d.updated_at DESC` في `document_store.list_documents`). ده مش جزء من ضمان النسخة الواحدة — سلوك متوارث. الحل المطلوب واحد من: عدم تحديث `updated_at` عند التعطيل، أو الترتيب بـ`created_at`/`version` بدل `updated_at`.
