@@ -44,11 +44,15 @@ export function Sidebar({ open, collapsed, onClose, onCollapse }: SidebarProps) 
     router.push(`/${locale}/chat`);
   }
 
-  function handleSignOut() {
+  async function handleSignOut() {
     onClose();
-    // onAuthStateChange هيمسح الـstore، والـRequireAuth بيرجّع المستخدم
-    // لصفحة الدخول بنفسه — مفيش navigation يدوي هنا.
-    void supabase.auth.signOut();
+    // onAuthStateChange هيمسح الـstore، والـRequireAuth هيرجّع المستخدم
+    // للدخول برضه — بس بننقله صراحةً عشان الزرار يشتغل حتى لو الـevent اتأخر.
+    try {
+      await supabase.auth.signOut();
+    } finally {
+      router.replace(`/${locale}/login`);
+    }
   }
 
   return (
