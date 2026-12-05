@@ -270,6 +270,38 @@
 
 ---
 
+## 2026-12-05 — Login: اختصار حساب Sales demo + تلميح الإيميل الدائم
+
+**تم:**
+- إضافة زر `Fill Sales demo credentials` (secondary / sm) في صفحة الدخول بيملأ إيميل وباسورد حساب Sales فقط، من غير ما يبعت الفورم — الزائر لسه بيضغط `Sign in` بنفسه.
+- إضافة تلميح دائم تحت الفورم (`text-xs text-muted`) بيعرض **الإيميل فقط** (`sales@reelestate.demo`) — الباسورد مش ظاهر في أي نص ثابت.
+- مصدر الحقيقة الوحيد للكريدنشيالز هو `docs/demo-accounts.md`: سكربت build-time (`scripts/generate-demo-account.mjs`) بيقرا منه صف Sales وبيولّد `features/auth/demoAccount.generated.ts`. الزر والتلميح بيستخدموا نفس الـgenerated object (مفيش نسخة يدوية تانية).
+- صفحة `/login` (Server Component) هي اللي بتستورد الـgenerated account وتمرّره لـ`LoginForm` كـprop — Admin/HR مش بيوصلوا للـcomponent ولا للـDOM خالص.
+- إضافة نسخ en/ar للنصوص، مع `dir="ltr"` على الإيميل عشان يظهر صح في الواجهة العربية.
+- إضافة اختبارات Node (`node --test`) للـparser، ولمزامنة الـgenerated file مع الـdocs، وللتأكد إن إيميلات Admin/HR مش بتتسرّب للـgenerated config.
+
+**ملفات اتعملت/اتعدلت:**
+- `frontend/scripts/demoAccounts.mjs` — parser لجدول `docs/demo-accounts.md`
+- `frontend/scripts/generate-demo-account.mjs` — مولّد `demoAccount.generated.ts` من الـdocs (بيشتغل قبل `dev`/`build`)
+- `frontend/scripts/demoAccounts.test.mjs` — اختبارات parser + sync + عدم تسريب Admin/HR
+- `frontend/features/auth/demoAccount.generated.ts` — ملف متولّد (Sales فقط)
+- `frontend/features/auth/types.ts` — نوع `DemoAccount`
+- `frontend/features/auth/components/LoginForm.tsx` — زر الملء + التلميح الدائم + رسالة تأكيد a11y
+- `frontend/app/[locale]/(auth)/login/page.tsx` — تمرير حساب Sales للفورم
+- `frontend/messages/en.json` / `frontend/messages/ar.json` — نصوص الزر/التلميح
+- `frontend/package.json` — سكربتات `generate:demo` و`predev` و`prebuild` و`test`
+- `docs/PROGRESS.md` — entry ده
+
+**ملاحظات/قرارات اتاخدت أثناء التنفيذ:**
+- **تنبيه (متغطّاش/ماتصلّحش عمداً):** صف **Admin** في `docs/demo-accounts.md` لسه مكتوب فيه `Demo@2026!`، لكن الباسورد اتغيّر برّه الـdocs — فالملف stale بالنسبة لـAdmin. الحساب ده **مش مستخدم** في شاشة الدخول (Sales فقط)، والملف نفسه خارج نطاق المهمة فماتعدّلش.
+- الـgenerated file بيتم توليده قبل كل build/dev؛ لو `docs/demo-accounts.md` مش موجود في بيئة البناء (مثلاً Vercel root = `frontend`) السكربت بيسيب النسخة المتولّدة المرفوعة بدل ما يفشل البناء.
+- التحقق من production build اتعمل بـNext (webpack/Turbopack) مع mock لـGoogle Fonts لأن بيئة التنفيذ مش بتوصل `fonts.googleapis.com`؛ ده قيد بيئة مش متعلق بالتغيير.
+- تم التأكد إن تسجيل الدخول بـSales credentials فعلاً ناجح عبر Supabase Auth (`sales@reelestate.demo`)، وإن الإيميل ظهر في HTML الـproduction للّغتين من غير Admin/HR.
+
+**الحالة:** ✅ تم
+
+---
+
 ## Backlog — مشاكل معروفة مؤجلة
 
 - **ترتيب شاشة المستندات بعد التعطيل (`updated_at`):** تعطيل نسخة بيحدّث `updated_at` (`set_document_status` و`activate_document_version`)، فالنسخة القديمة (الآن Inactive) بتطلع فوق النسخة الحالية Active في قائمة إدارة المستندات (`ORDER BY d.updated_at DESC` في `document_store.list_documents`). ده مش جزء من ضمان النسخة الواحدة — سلوك متوارث. الحل المطلوب واحد من: عدم تحديث `updated_at` عند التعطيل، أو الترتيب بـ`created_at`/`version` بدل `updated_at`.

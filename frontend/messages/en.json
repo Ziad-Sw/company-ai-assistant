@@ -21,6 +21,11 @@
     "password": "Password",
     "submit": "Sign in",
     "submitting": "Signing in…",
+    "demo": {
+      "fill": "Fill Sales demo credentials",
+      "filled": "Sales demo credentials filled. Press Sign in to continue.",
+      "hintLabel": "Demo account:"
+    },
     "errors": {
       "invalidCredentials": "The email or password is incorrect. Check the account your admin created and try again.",
       "emailNotConfirmed": "This account isn't activated yet. Ask your admin to activate it.",

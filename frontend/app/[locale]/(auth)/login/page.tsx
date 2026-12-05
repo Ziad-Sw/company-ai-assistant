@@ -2,6 +2,7 @@ import { LanguageSwitcher } from "@/components/shared/LanguageSwitcher";
 import { ThemeToggle } from "@/components/shared/ThemeToggle";
 import { LoginForm } from "@/features/auth/components/LoginForm";
 import { RedirectIfAuthed } from "@/features/auth/components/RedirectIfAuthed";
+import { SALES_DEMO_ACCOUNT } from "@/features/auth/demoAccount.generated";
 
 export default function LoginPage() {
   return (
@@ -11,7 +12,7 @@ export default function LoginPage() {
         <LanguageSwitcher />
       </div>
       <RedirectIfAuthed />
-      <LoginForm />
+      <LoginForm demoAccount={SALES_DEMO_ACCOUNT} />
     </main>
   );
 }

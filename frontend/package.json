@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --test",
+    "generate:demo": "node scripts/generate-demo-account.mjs",
+    "predev": "npm run generate:demo",
+    "prebuild": "npm run generate:demo"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.0",

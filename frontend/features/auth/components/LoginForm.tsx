@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 
 import { supabase } from "../api/supabase";
+import type { DemoAccount } from "../types";
 
 type LoginErrorKey = "invalidCredentials" | "emailNotConfirmed" | "tooManyAttempts" | "network" | "generic";
 
@@ -25,7 +26,7 @@ function resolveLoginErrorKey(error: { code?: string; message?: string }): Login
   return "generic";
 }
 
-export function LoginForm() {
+export function LoginForm({ demoAccount }: { demoAccount: DemoAccount }) {
   const router = useRouter();
   const locale = useLocale();
   const t = useTranslations("auth");
@@ -33,10 +34,29 @@ export function LoginForm() {
   const [password, setPassword] = useState("");
   const [errorKey, setErrorKey] = useState<LoginErrorKey | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [demoFilled, setDemoFilled] = useState(false);
+
+  function fillDemoAccount() {
+    setEmail(demoAccount.email);
+    setPassword(demoAccount.password);
+    setErrorKey(null);
+    setDemoFilled(true);
+  }
+
+  function handleEmailChange(event: React.ChangeEvent<HTMLInputElement>) {
+    setEmail(event.target.value);
+    setDemoFilled(false);
+  }
+
+  function handlePasswordChange(event: React.ChangeEvent<HTMLInputElement>) {
+    setPassword(event.target.value);
+    setDemoFilled(false);
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setErrorKey(null);
+    setDemoFilled(false);
     setIsSubmitting(true);
     try {
       const { error } = await supabase.auth.signInWithPassword({ email, password });
@@ -87,7 +107,7 @@ export function LoginForm() {
             spellCheck={false}
             required
             value={email}
-            onChange={(event) => setEmail(event.target.value)}
+            onChange={handleEmailChange}
             disabled={isSubmitting}
           />
         </div>
@@ -103,7 +123,7 @@ export function LoginForm() {
             autoComplete="current-password"
             required
             value={password}
-            onChange={(event) => setPassword(event.target.value)}
+            onChange={handlePasswordChange}
             disabled={isSubmitting}
           />
         </div>
@@ -112,6 +132,31 @@ export function LoginForm() {
           {isSubmitting ? t("submitting") : t("submit")}
         </Button>
       </form>
+
+      <div className="flex flex-col gap-2 border-t border-border pt-4">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={fillDemoAccount}
+          disabled={isSubmitting}
+          aria-describedby="demo-account-hint"
+          className="w-full"
+        >
+          {t("demo.fill")}
+        </Button>
+        {demoFilled ? (
+          <p role="status" className="text-xs text-muted">
+            {t("demo.filled")}
+          </p>
+        ) : null}
+        <p id="demo-account-hint" className="text-xs text-muted">
+          {t("demo.hintLabel")}{" "}
+          <span dir="ltr" translate="no">
+            {demoAccount.email}
+          </span>
+        </p>
+      </div>
     </div>
   );
 }
