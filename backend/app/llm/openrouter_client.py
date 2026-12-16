@@ -269,57 +269,73 @@ def _should_try_next_model(exc: APIError) -> bool:
     return getattr(exc, "status_code", None) not in _NON_FALLBACK_STATUS_CODES
 
 
-async def stream_chat_completion(model: str, messages: list[dict]) -> AsyncGenerator[str, None]:
+class ChatCompletionStream:
+    """Async iterator للنص مع تسجيل الموديل اللي بعت أول token فعلاً."""
+
+    def __init__(self, model: str, messages: list[dict]) -> None:
+        self.model_used: str | None = None
+        self._iterator = self._stream(model, messages)
+
+    def __aiter__(self) -> AsyncGenerator[str, None]:
+        return self._iterator
+
+    async def _stream(self, model: str, messages: list[dict]) -> AsyncGenerator[str, None]:
+        candidates = await _model_candidates(model)
+        if not candidates:
+            raise ValueError("مفيش موديل OpenRouter مؤهل متاح دلوقتي")
+
+        for index, candidate in enumerate(candidates):
+            emitted = False
+            try:
+                stream = await _get_client().chat.completions.create(
+                    model=candidate, messages=messages, stream=True, max_tokens=_MAX_OUTPUT_TOKENS
+                )
+                # async with: لو العميل قفل الاتصال في النص، الـstream لـOpenRouter يتقفل هو كمان.
+                async with stream:
+                    async for chunk in stream:
+                        if chunk.choices and chunk.choices[0].delta.content:
+                            if not emitted:
+                                self.model_used = candidate
+                            emitted = True
+                            yield chunk.choices[0].delta.content
+            except APIError as exc:
+                if emitted:
+                    _quarantine_model(candidate)
+                    raise
+                if not _should_try_next_model(exc):
+                    raise
+                _quarantine_model(candidate)
+                if index + 1 == len(candidates):
+                    raise
+                logger.warning(
+                    "OpenRouter stream failed; trying next eligible model (model=%s, next=%s): %r",
+                    candidate,
+                    candidates[index + 1],
+                    exc,
+                )
+                continue
+
+            if emitted:
+                _clear_model_failure(candidate)
+                return
+            _quarantine_model(candidate)
+            logger.warning("Empty answer stream; trying next eligible model (model=%s)", candidate)
+
+
+def stream_chat_completion(model: str, messages: list[dict]) -> ChatCompletionStream:
     """
     يبعت المحادثة لـOpenRouter بـstream=True ويرجّع النص قطعة قطعة أول ما توصل.
 
     لو الموديل فشل قبل أي token (429/5xx/شبكة/stream فاضي) بندوّر على بديل
     مؤهل — بحد أقصى `_MAX_MODEL_ATTEMPTS` موديلات. لو اتبعت token بالفعل
     مفيش fallback (مش هنكرر نص للمستخدم)، والخطأ بيطلع للـnode اللي بيحوّله
-    لـerror event.
+    لـerror event. `model_used` بيسجل الموديل اللي بعت أول token فعلاً.
 
     Raises:
         openai.APIError: فشل من OpenRouter ومفيش بديل آمن.
         ValueError: مفيش موديل مؤهل ومفيش موديل مطلوب.
     """
-    candidates = await _model_candidates(model)
-    if not candidates:
-        raise ValueError("مفيش موديل OpenRouter مؤهل متاح دلوقتي")
-
-    for index, candidate in enumerate(candidates):
-        emitted = False
-        try:
-            stream = await _get_client().chat.completions.create(
-                model=candidate, messages=messages, stream=True, max_tokens=_MAX_OUTPUT_TOKENS
-            )
-            # async with: لو العميل قفل الاتصال في النص، الـstream لـOpenRouter يتقفل هو كمان.
-            async with stream:
-                async for chunk in stream:
-                    if chunk.choices and chunk.choices[0].delta.content:
-                        emitted = True
-                        yield chunk.choices[0].delta.content
-        except APIError as exc:
-            if emitted:
-                _quarantine_model(candidate)
-                raise
-            if not _should_try_next_model(exc):
-                raise
-            _quarantine_model(candidate)
-            if index + 1 == len(candidates):
-                raise
-            logger.warning(
-                "OpenRouter stream failed; trying next eligible model (model=%s, next=%s): %r",
-                candidate,
-                candidates[index + 1],
-                exc,
-            )
-            continue
-
-        if emitted:
-            _clear_model_failure(candidate)
-            return
-        _quarantine_model(candidate)
-        logger.warning("Empty answer stream; trying next eligible model (model=%s)", candidate)
+    return ChatCompletionStream(model, messages)
 
 
 async def complete_chat(model: str, messages: list[dict]) -> str:

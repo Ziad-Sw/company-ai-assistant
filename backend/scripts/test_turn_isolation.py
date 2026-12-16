@@ -298,7 +298,10 @@ def check_respond_not_found_guard() -> None:
 
     payloads, prompts = _run_respond([("",), ("",)])
     errors = [p for p in payloads if p.get("type") == "error"]
-    check(errors == [{"type": "error", "message": EMPTY_ANSWER_MESSAGE}], "double empty must emit one error")
+    check(
+        errors == [{"type": "error", "message": EMPTY_ANSWER_MESSAGE, "code": "empty_answer"}],
+        "double empty must emit one error",
+    )
     check(len(prompts) == 2, "double empty must make at most two calls")
 
     async def failing_stream(_model, _messages):
@@ -324,7 +327,9 @@ def check_respond_not_found_guard() -> None:
             )
         )
         check(
-            error_payloads == [{"type": "error", "message": nodes.MODEL_ERROR_MESSAGE}],
+            error_payloads == [
+                {"type": "error", "message": nodes.MODEL_ERROR_MESSAGE, "code": "model_failed"}
+            ],
             f"APIError handling changed: {error_payloads!r}",
         )
     finally:

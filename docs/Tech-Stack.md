@@ -29,7 +29,7 @@
 | **python-dotenv** | قراءة الـsecrets من `.env` (مش من ملفات تتترفع على GitHub) |
 
 **Endpoints الأساسية:**
-- `POST /chat` — streaming، بيعدي على الـLangGraph agent (409 لو المحادثة فيها عملية معلّقة محتاجة موافقة)
+- `POST /chat` — streaming SSE عبر الـLangGraph agent (409 لو المحادثة فيها عملية معلّقة محتاجة موافقة)؛ الأحداث: `token {text}`، `done {sources, answered_model?}`، `denied {message}`، `error {message, code}`، و`approval_required {tool, arguments}`
 - `POST /chat/{conversation_id}/approve` — استئناف إجراء معلّق على موافقة بشرية (HITL) بـ`{approved: bool}`؛ JSON `{message, sources}`، 404 لو مش محادثة الموظف، و409 لو مفيش pending
 - `GET /me` — هوية الموظف الحالي من الـJWT المتحقق منه و`profiles` (`user_id`, `role`, `full_name`)
 - `GET /conversations` — تاريخ محادثات الموظف الحالي؛ المثبّتة الأول (الأحدث تثبيتاً) وبعدها الأحدث إنشاءً، وكل عنصر فيه `pinned`
@@ -153,7 +153,9 @@ python -m scripts.apply_migrations
 **ضبط الحدود (قرارات auto — القيم مش في الـPRD، متقاسة من الداتا الحقيقية):**
 - **حد صلة الـtop-1 = 0.60** (`RETRIEVAL_RELEVANCE_THRESHOLD`): درجة أقل من كده = "مفيش نتائج" (رد جاهز، بدون LLM). القيمة متقاسة من `scripts/measure_similarity.py` (off-topic ≤0.51، on-topic ≥0.71).
 - **نطاق الشك = [0.60, 0.70)** (`SELF_CHECK_TRUSTED_SCORE`): عدّى حد الصلة بس مش ثقة كافية → هنا بس `self_check` بيسأل الـLLM. فوق 0.70 الثقة كافية، وتحت 0.60 الـretrieval رد أصلاً — فـLLM call بيقتصر على الحالات الرمادية (توفير quota).
-- **الرد الفاضي:** سقف 4096 tokens للإجابة + fallback لموديل مؤهل تاني قبل أول token + إعادة محاولة واحدة لو الـstream رجع فاضي (موديلات reasoning المجانية بتسحب الميزانية في الـreasoning). فشل/فراغ بعد الإعادة = `error` event واضح.
+- **الرد الفاضي:** سقف 4096 tokens للإجابة + fallback لموديل مؤهل تاني قبل أول token + إعادة محاولة واحدة لو الـstream رجع فاضي (موديلات reasoning المجانية بتسحب الميزانية في الـreasoning). فشل/فراغ بعد الإعادة = `error` event واضح بـ`code` من العقد المغلق: `rate_limited` (429 بعد استنفاد بدائل الـfallback)، `model_failed`، `empty_answer`، `retrieval_failed`، أو `internal_error`؛ حقل `message` القديم باقٍ للتوافق والـfrontend يفضّل `code` ويرجع لنص `message` للـstreams القديمة.
+- **موديل الإجابة الفعلي:** `answered_model` في `done` اختياري وبيتحدد من الموديل اللي بعت أول token فعلاً بعد أي fallback (مش الموديل المطلوب). الـUI يقارنه بالموديل المختار وقت الإرسال ويعرض تنبيه live-only فوق مربع الكتابة لو اختلف، من غير ما يغيّر التفضيل المحفوظ؛ الـhistory بعد reload مش بيحتفظ بالمعلومة دي.
+- **المصادر في نص الإجابة:** الـprompt بيطلب عدم تكرار أسماء المستندات/الإصدارات أو الأقواس المرجعية inline؛ المصادر تظهر مرة واحدة كـchips تحت الرد.
 
 ### Human-in-the-loop (HITL) approvals
 

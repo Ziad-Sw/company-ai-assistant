@@ -60,3 +60,16 @@ export function resolveModelSelection(
     changed: storedModel !== null && fallbackModel !== null && storedModel !== fallbackModel,
   };
 }
+
+/** True only when the live answer identifies a different model than the one requested. */
+export function isFallbackModelAnswer(
+  requestedModel: string | null,
+  answeredModel: string | undefined
+): boolean {
+  return (
+    requestedModel !== null &&
+    answeredModel !== undefined &&
+    answeredModel.length > 0 &&
+    answeredModel !== requestedModel
+  );
+}

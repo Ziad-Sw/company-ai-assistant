@@ -37,6 +37,7 @@ jobs:
           python -m scripts.test_action_routing_pending
           python -m scripts.test_model_selection
           python -m scripts.test_conversation_management
+          python -m scripts.test_chat_contract
 
   frontend:
     name: Frontend Lint & Build

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { chatErrorKindFromMessage } from "../features/chat/lib/chatErrors.ts";
 import {
+  isFallbackModelAnswer,
   modelPreferenceKey,
   readStoredModel,
   resolveModelSelection,
@@ -150,4 +151,28 @@ test("stream errors map exact known backend messages and hide unknown technical 
   assert.equal(chatErrorKindFromMessage("Invalid API key from upstream provider"), "generic");
   assert.equal(chatErrorKindFromMessage("الموديل رجّع رد فاضي"), "generic");
   assert.equal(chatErrorKindFromMessage(""), "generic");
+});
+
+test("stream error codes take precedence with legacy message fallback", () => {
+  const emptyMessage = "الموديل رجّع رد فاضي — جرّب تاني أو اختار موديل تاني.";
+  const modelMessage = "الموديل مارجّعش رد — جرّب تاني أو اختار موديل تاني.";
+
+  assert.equal(chatErrorKindFromMessage("any text", "rate_limited"), "rateLimited");
+  assert.equal(chatErrorKindFromMessage("any text", "model_failed"), "modelFailed");
+  assert.equal(chatErrorKindFromMessage("any text", "empty_answer"), "emptyAnswer");
+  assert.equal(chatErrorKindFromMessage("any text", "retrieval_failed"), "retrievalFailed");
+  assert.equal(chatErrorKindFromMessage("any text", "internal_error"), "generic");
+  assert.equal(chatErrorKindFromMessage(emptyMessage, "rate_limited"), "rateLimited");
+  assert.equal(chatErrorKindFromMessage(modelMessage, "future_code"), "modelFailed");
+  assert.equal(chatErrorKindFromMessage(emptyMessage, "future_code"), "emptyAnswer");
+  assert.equal(chatErrorKindFromMessage(modelMessage, ""), "modelFailed");
+  assert.equal(chatErrorKindFromMessage("technical text", "future_code"), "generic");
+});
+
+test("fallback model notice only appears for a different known answering model", () => {
+  assert.equal(isFallbackModelAnswer("model-a", "model-b"), true);
+  assert.equal(isFallbackModelAnswer("model-a", "model-a"), false);
+  assert.equal(isFallbackModelAnswer("model-a", undefined), false);
+  assert.equal(isFallbackModelAnswer("model-a", ""), false);
+  assert.equal(isFallbackModelAnswer(null, "model-b"), false);
 });

@@ -330,15 +330,16 @@ def check_stream_fallback() -> None:
     )
     original_client = openrouter_client._get_client
 
-    async def collect(model: str) -> tuple[list[str], APIError | None]:
+    async def collect(model: str) -> tuple[list[str], APIError | None, str | None]:
         pieces: list[str] = []
         raised: APIError | None = None
+        stream = openrouter_client.stream_chat_completion(model, [])
         try:
-            async for piece in openrouter_client.stream_chat_completion(model, []):
+            async for piece in stream:
                 pieces.append(piece)
         except APIError as exc:
             raised = exc
-        return pieces, raised
+        return pieces, raised, stream.model_used
 
     client = _FakeClient(
         {
@@ -348,9 +349,10 @@ def check_stream_fallback() -> None:
     )
     openrouter_client._get_client = lambda: client  # type: ignore[assignment]
     try:
-        pieces, raised = asyncio.run(collect("A"))
+        pieces, raised, model_used = asyncio.run(collect("A"))
         check(pieces == ["from ", "B"], f"fallback stream pieces = {pieces!r}")
         check(raised is None, "fallback stream raised")
+        check(model_used == "B", f"fallback answer model = {model_used!r}")
         check(client.completions.calls == ["A", "B"], "stream did not fall back before tokens")
         check(openrouter_client._is_quarantined("A", time.monotonic()), "stream failure not quarantined")
 
@@ -362,8 +364,9 @@ def check_stream_fallback() -> None:
             }
         )
         openrouter_client._get_client = lambda: client  # type: ignore[assignment]
-        pieces, raised = asyncio.run(collect("A"))
+        pieces, raised, model_used = asyncio.run(collect("A"))
         check(pieces == ["empty ", "fallback"], f"empty stream fallback = {pieces!r}")
+        check(model_used == "B", f"empty fallback answer model = {model_used!r}")
         check(client.completions.calls == ["A", "B"], "empty stream did not fall back")
 
         openrouter_client._model_failures.clear()
@@ -375,9 +378,10 @@ def check_stream_fallback() -> None:
             }
         )
         openrouter_client._get_client = lambda: client  # type: ignore[assignment]
-        pieces, raised = asyncio.run(collect("A"))
+        pieces, raised, model_used = asyncio.run(collect("A"))
         check(pieces == ["partial"], f"partial stream pieces = {pieces!r}")
         check(raised is error, "partial stream error did not propagate")
+        check(model_used == "A", f"partial stream answer model = {model_used!r}")
         check(client.completions.calls == ["A"], "stream retried after emitting tokens")
     finally:
         openrouter_client._get_client = original_client  # type: ignore[assignment]

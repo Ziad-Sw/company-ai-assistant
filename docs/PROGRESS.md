@@ -538,6 +538,30 @@
 
 ---
 
+## 2026-12-16 — أكواد أخطاء SSE + تنبيه موديل الإجابة البديل + منع تكرار أسماء المستندات
+
+**تم:**
+- **عقد أخطاء SSE مغلق:** `app/core/chat_errors.py` بيحدد `rate_limited` / `model_failed` / `empty_answer` / `retrieval_failed` / `internal_error`. `event: error` بقى يبعت `{message, code}` مع إبقاء نص `message` القديم زي ما هو؛ 429 من OpenRouter بعد استنفاد بدائل الـfallback بيتصنّف `rate_limited`، وباقي فشل الموديل `model_failed`. الـfrontend بيصنّف بالـ`code` أولاً، ولو الكود مش موجود/غير معروف بيرجع لمطابقة النص القديم، وأي رسالة تقنية غير معروفة تفضل `generic` من غير تسريب. اتضافت رسالة rate-limit محددة عربي/إنجليزي.
+- **موديل الإجابة الفعلي:** `stream_chat_completion` بقى يرجّع `ChatCompletionStream` عليه `model_used` (الموديل اللي بعت أول token فعلاً بعد أي fallback)؛ `respond`/`general_response` بيبعتوا `answer_model` داخلياً، و`done` بيضم `answered_model` اختياري. الـfrontend يقارنه بالموديل المختار وقت الإرسال ويعرض تنبيه `fallbackModelUsed` live-only فوق مربع الكتابة من غير تغيير التفضيل المحفوظ.
+- **المصادر في نص الإجابة:** اتشال أمر الـprompt القديم بذكر عنوان المستند بعد كل claim (وكمان عبارة "with citations" في تعليمات الـretry)، واتستبدل بمنع تكرار أسماء المستندات/الإصدارات والأقواس المرجعية inline مع الإبقاء على قواعد grounding/اللغة/not-found/حقن الـprompt؛ المصادر تظهر كـchips تحت الرد.
+- **اختبارات أوفلاين:** `backend/scripts/test_chat_contract.py` الجديد يغطي أكواد الأخطاء (429/فشل موديل/رد فاضي)، `answer_model` و`done.answered_model`، تمرير/توليد أكواد SSE، وعقد الـprompt. اتحدّثت توقعات `test_turn_isolation.py` و`test_model_selection.py` (تتبع `model_used`)، واتضافت اختبارات `node --test` لأولوية الـ`code`/الـfallback القديم وتنبيه الموديل البديل. السكريبت الجديد اتضاف لـCI.
+
+**ملفات اتعملت/اتعدلت:**
+- `backend/app/core/chat_errors.py` (جديد) و`backend/app/llm/openrouter_client.py` و`backend/app/agent/nodes.py` و`backend/app/api/chat.py` و`backend/app/llm/prompts.py`
+- `backend/scripts/test_chat_contract.py` (جديد) و`backend/scripts/test_turn_isolation.py` و`backend/scripts/test_model_selection.py` و`.github/workflows/ci.yml`
+- `frontend/features/chat/api/chat.ts` و`lib/chatErrors.ts` و`lib/modelPreference.ts` و`hooks/useChat.ts` و`components/ChatComposer.tsx` و`components/MessageBubble.tsx`
+- `frontend/messages/ar.json` و`messages/en.json` و`frontend/scripts/chatLogic.test.mjs`
+- `docs/Tech-Stack.md` و`docs/PRD.md` و`docs/Design-System.md` و`docs/PROGRESS.md`
+
+**ملاحظات/قرارات:**
+- مفيش تغيير في DB schema أو migrations أو عقد `/approve` أو `GET /models` أو dependencies جديدة، ومفيش commit. مفيش تفريق per-minute/per-day للـrate limit لأنه مش قابل للتحديد بثقة من خطأ OpenRouter.
+- `answered_model` بيتبعت بس لما stream فعلي يبعت token؛ الردود الحتمية (capability/not-found بدون LLM/الموافقة) مش بتبعت الموديل، والتنبيه live-only فالـhistory بعد reload مش بيعرضه.
+- اختبارات `test_chat_contract` + CI backend الأوفلاين + `test_general_query`/`test_query_rewrite` عدّوا، و`ruff --select E9,F63,F7,F82` عدّى. Frontend: `npm test` (25/25)، `npx tsc --noEmit`، `npm run lint`، و`npm run build` عدّوا. `test_agent_routing` timeout (مش من ضمن CI) ومش متحقق منه هنا.
+
+**الحالة:** التنفيذ والفحوصات الثابتة تمت؛ اختبار المتصفح اليدوي/E2E لتنبيه الـfallback ورسالة rate limit لسه مطلوب.
+
+---
+
 ## Backlog — مشاكل معروفة مؤجلة
 
 - **ترتيب شاشة المستندات بعد التعطيل (`updated_at`):** تعطيل نسخة بيحدّث `updated_at` (`set_document_status` و`activate_document_version`)، فالنسخة القديمة (الآن Inactive) بتطلع فوق النسخة الحالية Active في قائمة إدارة المستندات (`ORDER BY d.updated_at DESC` في `document_store.list_documents`). ده مش جزء من ضمان النسخة الواحدة — سلوك متوارث. الحل المطلوب واحد من: عدم تحديث `updated_at` عند التعطيل، أو الترتيب بـ`created_at`/`version` بدل `updated_at`.

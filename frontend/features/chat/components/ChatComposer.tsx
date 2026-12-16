@@ -39,7 +39,9 @@ export function ChatComposer({
       ? t("notices.modelUnavailable")
       : notice === "modelChanged"
         ? t("notices.modelChanged")
-        : notice === "approvalConflict"
+        : notice === "fallbackModelUsed"
+          ? t("notices.fallbackModelUsed")
+          : notice === "approvalConflict"
           ? t("approval.errors.conflict")
           : notice === "sendFailed"
             ? t("notices.sendFailed")

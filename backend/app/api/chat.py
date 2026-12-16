@@ -9,9 +9,11 @@ POST /chat — سؤال الموظف → agent (LangGraph) → إجابة من O
 بروتوكول الـSSE — الـdata في كل event عبارة عن JSON، عشان الـnewlines جوه النص
 ماتكسرش الـSSE framing:
     event: token   data: {"text": "..."}         مرة أو أكتر
-    event: done    data: {"sources": [...]}      آخر event في أي رد اتحفظ
+    event: done    data: {"sources": [...], "answered_model": "..."}  آخر event في أي رد اتحفظ
+                                                        (answered_model اختياري: الموديل اللي رد فعلاً)
     event: denied  data: {"message": "..."}      event واحد بس — رسالة الرفض نفسها
-    event: error   data: {"message": "..."}      فشل داخلي أو فشل الموديل
+    event: error   data: {"message": "...", "code": "..."}  فشل داخلي أو فشل الموديل
+                                                        (code من العقد الثابت في app/core/chat_errors.py)
 
 الكتابة في الداتابيز (invariant):
 - المحادثة الجديدة ورسالة الموظف بيتكتبوا **بعد ما مصير الطلب يتحسم** جوه
@@ -47,6 +49,11 @@ from app.agent.nodes import EMPTY_ANSWER_MESSAGE
 from app.agent.state import new_turn_state_defaults
 from app.api.models import fetch_free_models_or_502
 from app.auth.dependencies import AuthenticatedUser, get_current_user
+from app.core.chat_errors import (
+    ERROR_CODE_EMPTY_ANSWER,
+    ERROR_CODE_INTERNAL_ERROR,
+    ERROR_CODE_RETRIEVAL_FAILED,
+)
 from app.core.thread_locks import thread_lock
 from app.db.conversation_store import (
     add_message,
@@ -117,7 +124,15 @@ async def chat(
     if state is None:
         # فشل قبل الحسم: مفيش كتابة خالص — بنرجّع body.conversation_id (None للمحادثة
         # الجديدة) عشان مانكشفش id محادثة مش موجودة.
-        return _sse_response(body.conversation_id, [_sse_event("error", {"message": RETRIEVAL_ERROR_MESSAGE})])
+        return _sse_response(
+            body.conversation_id,
+            [
+                _sse_event(
+                    "error",
+                    {"message": RETRIEVAL_ERROR_MESSAGE, "code": ERROR_CODE_RETRIEVAL_FAILED},
+                )
+            ],
+        )
     if state.get("__interrupt__"):
         # الـgraph وقف على interrupt والـstream مش هيتقرأ تاني — نقفله عشان مايفضلش
         # async generator معلّق على الـpool (الـcheckpoint اتكتب خلاص).
@@ -328,6 +343,7 @@ async def _forward_answer(
 ) -> AsyncGenerator[str, None]:
     """يكمل الـgraph stream: tokens من respond → SSE، وبعد ما يخلص يحفظ الرد بالمصادر."""
     answer_parts: list[str] = []
+    answer_model: str | None = None
     try:
         async for mode, chunk in stream:
             if mode != "custom":
@@ -335,24 +351,44 @@ async def _forward_answer(
             if chunk.get("type") == "token":
                 answer_parts.append(chunk["text"])
                 yield _sse_event("token", {"text": chunk["text"]})
+            elif chunk.get("type") == "answer_model":
+                model = chunk.get("model")
+                if isinstance(model, str) and model:
+                    answer_model = model
             elif chunk.get("type") == "error":
-                yield _sse_event("error", {"message": chunk["message"]})
+                code = chunk.get("code")
+                yield _sse_event(
+                    "error",
+                    {
+                        "message": chunk["message"],
+                        "code": code if isinstance(code, str) else ERROR_CODE_INTERNAL_ERROR,
+                    },
+                )
                 return
     except Exception:
         logger.exception("Agent streaming failed (role=%s)", state.get("role"))
-        yield _sse_event("error", {"message": RETRIEVAL_ERROR_MESSAGE})
+        yield _sse_event(
+            "error",
+            {"message": RETRIEVAL_ERROR_MESSAGE, "code": ERROR_CODE_INTERNAL_ERROR},
+        )
         return
 
     answer = "".join(answer_parts)
     # حماية زيادة: stream خلص من غير token ولا error (مش المفروض يحصل —
     # respond بيكتب error event في الحالتين) — مايحفظش رد فاضي أصلاً.
     if not answer.strip():
-        yield _sse_event("error", {"message": EMPTY_ANSWER_MESSAGE})
+        yield _sse_event(
+            "error",
+            {"message": EMPTY_ANSWER_MESSAGE, "code": ERROR_CODE_EMPTY_ANSWER},
+        )
         return
 
     sources = _sources_for_answer(state, answer)
     await run_in_threadpool(add_message, conversation_id, "assistant", answer, sources)
-    yield _sse_event("done", {"sources": sources})
+    done_payload = {"sources": sources}
+    if answer_model is not None:
+        done_payload["answered_model"] = answer_model
+    yield _sse_event("done", done_payload)
 
 
 def _sources_for_answer(state: dict, answer: str) -> list[dict]:

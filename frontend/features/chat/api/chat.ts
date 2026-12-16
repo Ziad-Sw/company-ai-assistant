@@ -25,9 +25,9 @@ export type ChatApprovalDecision = "approve" | "cancel";
 /** Events الـSSE بتوع POST /chat — الـdata في كل event JSON في سطر واحد. */
 export type ChatStreamEvent =
   | { type: "token"; text: string }
-  | { type: "done"; sources: ChatSource[] }
+  | { type: "done"; sources: ChatSource[]; answered_model?: string }
   | { type: "denied"; message: string }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; code?: string }
   | ({ type: "approval_required" } & ChatApprovalRequest);
 
 export type StreamChatParams = {
@@ -83,13 +83,27 @@ function parseChatEvent(eventName: string, serializedPayload: string): ChatStrea
       }
       return { type: "token", text: payload.text };
     case "done":
-      return { type: "done", sources: parseSources(payload.sources) };
+      return {
+        type: "done",
+        sources: parseSources(payload.sources),
+        ...(typeof payload.answered_model === "string" && payload.answered_model
+          ? { answered_model: payload.answered_model }
+          : {}),
+      };
     case "denied":
+      if (typeof payload.message !== "string") {
+        throw new ApiError(502, "The chat API sent an invalid message event.");
+      }
+      return { type: "denied", message: payload.message };
     case "error":
       if (typeof payload.message !== "string") {
         throw new ApiError(502, "The chat API sent an invalid message event.");
       }
-      return { type: eventName, message: payload.message };
+      return {
+        type: "error",
+        message: payload.message,
+        ...(typeof payload.code === "string" && payload.code ? { code: payload.code } : {}),
+      };
     case "approval_required":
       if (typeof payload.tool !== "string" || !isRecord(payload.arguments)) {
         throw new ApiError(502, "The chat API returned an invalid approval request.");

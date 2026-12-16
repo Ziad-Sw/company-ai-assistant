@@ -42,7 +42,8 @@ nodes الـagent (PRD قسم 6 — الفلو من السؤال للرد).
 - الـstreaming: respond بيكتب على الـstream writer بتاع LangGraph بعقود payload
   ثابتة اللي chat.py بيحوّلها لـSSE حرفياً:
       {"type": "token", "text": ...}   مرة أو أكتر
-      {"type": "error", "message": ...}  مرة واحدة كحد أقصى
+      {"type": "answer_model", "model": ...}  مرة واحدة بعد نجاح الإجابة
+      {"type": "error", "message": ..., "code": ...}  مرة واحدة كحد أقصى
 - مفيش أي node بتكتب في الداتابيز — الكتابة كلها (محادثة/رسايل/رفض) في chat.py
   بعد ما مصير الطلب يتحسم، عشان الـnodes تفضل قابلة للاختبار من غير DB.
 """
@@ -69,6 +70,7 @@ from app.agent.tools import (
     is_arabic,
     select_tool,
 )
+from app.core.chat_errors import ERROR_CODE_EMPTY_ANSWER, error_code_for_api_error
 from app.db.conversation_store import list_messages
 from app.llm.openrouter_client import complete_chat, stream_chat_completion
 from app.llm.prompts import NOT_FOUND_MESSAGE, build_grounded_system_prompt
@@ -101,6 +103,17 @@ SELF_CHECK_TRUSTED_SCORE = 0.70
 
 MODEL_ERROR_MESSAGE = "الموديل مارجّعش رد — جرّب تاني أو اختار موديل تاني."
 EMPTY_ANSWER_MESSAGE = "الموديل رجّع رد فاضي — جرّب تاني أو اختار موديل تاني."
+
+
+def _error_payload(message: str, code: str) -> dict[str, str]:
+    return {"type": "error", "message": message, "code": code}
+
+
+def _write_answer_model(writer, model: object) -> None:
+    if isinstance(model, str) and model:
+        writer({"type": "answer_model", "model": model})
+
+
 # محاولات respond الإجمالية — الأولى + إعادة واحدة (stream فاضي أو not-found guard).
 _EMPTY_STREAM_MAX_ATTEMPTS = 2
 
@@ -387,13 +400,16 @@ async def respond(state: AgentState) -> dict:
             {"role": "user", "content": question},
         ]
         try:
-            outcome = await _stream_grounded_answer(state["model"], messages, writer)
+            outcome, answer_model = await _stream_grounded_answer(
+                state["model"], messages, writer
+            )
         except APIError as exc:
             logger.warning("OpenRouter streaming failed (model=%s): %r", state["model"], exc)
-            writer({"type": "error", "message": MODEL_ERROR_MESSAGE})
+            writer(_error_payload(MODEL_ERROR_MESSAGE, error_code_for_api_error(exc)))
             return {}
 
         if outcome == "answer":
+            _write_answer_model(writer, answer_model)
             return {}
         if outcome == "not_found":
             logger.info(
@@ -412,20 +428,24 @@ async def respond(state: AgentState) -> dict:
         )
         retry_with_stricter_prompt = False
 
-    writer({"type": "error", "message": EMPTY_ANSWER_MESSAGE})
+    writer(_error_payload(EMPTY_ANSWER_MESSAGE, ERROR_CODE_EMPTY_ANSWER))
     return {}
 
 
-async def _stream_grounded_answer(model: str, messages: list[dict], writer) -> Literal["answer", "empty", "not_found"]:
+async def _stream_grounded_answer(
+    model: str, messages: list[dict], writer
+) -> tuple[Literal["answer", "empty", "not_found"], str | None]:
     """يبثّ tokens مع تأخير الجزء اللي لسه ممكن يكون NOT_FOUND_MESSAGE.
 
     لو الرد بدأ بنفس بادئة رسالة not-found بنستنى لحد ما يختلف أو يخلص؛ كده
     مانبعتش not-found للمستخدم قبل ما نعرف هل محتاج retry. أول ما يختلف
-    النص بنبعت الـbuffer كله ونكمّل streaming عادي.
+    النص بنبعت الـbuffer كله ونكمّل streaming عادي. بيرجّع كمان الموديل اللي
+    بعت الإجابة فعلاً (لو الـstream المتعمول patch مابيرجّعوش، يبقى None).
     """
     buffered_parts: list[str] = []
     flushed = False
-    async for text in stream_chat_completion(model, messages):
+    stream = stream_chat_completion(model, messages)
+    async for text in stream:
         if flushed:
             writer({"type": "token", "text": text})
             continue
@@ -435,15 +455,17 @@ async def _stream_grounded_answer(model: str, messages: list[dict], writer) -> L
         writer({"type": "token", "text": "".join(buffered_parts)})
         flushed = True
 
+    model_used = getattr(stream, "model_used", None)
+    answer_model = model_used if isinstance(model_used, str) and model_used else None
     if flushed:
-        return "answer"
+        return "answer", answer_model
     answer = "".join(buffered_parts)
     if not answer.strip():
-        return "empty"
+        return "empty", answer_model
     if answer.strip() == NOT_FOUND_MESSAGE:
-        return "not_found"
+        return "not_found", answer_model
     writer({"type": "token", "text": answer})
-    return "answer"
+    return "answer", answer_model
 
 
 # كلمات اكتشاف سؤال القدرات (meta) — عربي/إنجليزي. الـmatch على النص كله بـlower().
@@ -510,21 +532,23 @@ async def general_response(state: AgentState) -> dict:
     ]
     for attempt in range(_EMPTY_STREAM_MAX_ATTEMPTS):
         answer_parts: list[str] = []
+        stream = stream_chat_completion(state["model"], messages)
         try:
-            async for text in stream_chat_completion(state["model"], messages):
+            async for text in stream:
                 answer_parts.append(text)
                 writer({"type": "token", "text": text})
         except APIError as exc:
             logger.warning("General reply streaming failed (model=%s): %r", state["model"], exc)
-            writer({"type": "error", "message": MODEL_ERROR_MESSAGE})
+            writer(_error_payload(MODEL_ERROR_MESSAGE, error_code_for_api_error(exc)))
             return {}
         if "".join(answer_parts).strip():
+            _write_answer_model(writer, getattr(stream, "model_used", None))
             return {}
         logger.warning(
             "Empty general reply stream (model=%s, attempt=%d/%d)",
             state["model"], attempt + 1, _EMPTY_STREAM_MAX_ATTEMPTS,
         )
-    writer({"type": "error", "message": EMPTY_ANSWER_MESSAGE})
+    writer(_error_payload(EMPTY_ANSWER_MESSAGE, ERROR_CODE_EMPTY_ANSWER))
     return {}
 
 

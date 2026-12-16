@@ -95,6 +95,7 @@
     "notices": {
       "modelUnavailable": "The model you selected is no longer available — we picked the first available one. You can choose another from the list.",
       "modelChanged": "The model you saved is no longer available — we switched to the first available model. You can choose another from the list.",
+      "fallbackModelUsed": "The model you selected didn't answer, so another available model replied. Your saved model choice is unchanged.",
       "sendFailed": "No answer came back — check your connection and try again.",
       "turnIncomplete": "We couldn't finish the last reply, so your last question has no answer yet. Send it again to retry."
     },
@@ -133,6 +134,7 @@
     "errors": {
       "emptyAnswer": "The model returned an empty answer — try sending the question again or choose another model.",
       "modelFailed": "The model didn't respond — try again or choose another model.",
+      "rateLimited": "Too many requests are hitting the model right now — wait a moment and try again, or choose another model.",
       "retrievalFailed": "Couldn't search the company information — try again.",
       "generic": "The answer couldn't be completed — try sending the question again.",
       "conversationNotFound": "This conversation doesn't exist or isn't yours.",

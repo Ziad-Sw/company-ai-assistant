@@ -9,6 +9,7 @@ import { useChatStore } from "@/store/chatStore";
 import { resolveChatApproval, streamChat, type ChatApprovalDecision } from "../api/chat";
 import { chatErrorKindFromMessage } from "../lib/chatErrors";
 import { conversationSnapshotFromDetail } from "../lib/conversationHistory";
+import { isFallbackModelAnswer } from "../lib/modelPreference";
 import { getConversation } from "@/features/conversations/api/conversations";
 
 import type { ChatMessage, PendingChatApproval } from "../types";
@@ -18,6 +19,7 @@ import type { ChatModel } from "../api/models";
 export type ChatNotice =
   | "modelUnavailable"
   | "modelChanged"
+  | "fallbackModelUsed"
   | "sendFailed"
   | "approvalConflict"
   | "turnIncomplete";
@@ -188,6 +190,7 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
     }
     const sessionVersion = sessionVersionRef.current;
     const isCurrentSession = () => sessionVersion === sessionVersionRef.current;
+    const requestedModel = model;
     const assistantId = newMessageId();
     setMessages((previous) => [
       ...previous,
@@ -220,6 +223,9 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
             updateAssistant((message) => ({ ...message, content: message.content + event.text }));
           } else if (event.type === "done") {
             updateAssistant((message) => ({ ...message, sources: event.sources }));
+            if (isFallbackModelAnswer(requestedModel, event.answered_model)) {
+              setNotice("fallbackModelUsed");
+            }
           } else if (event.type === "denied") {
             updateAssistant((message) => ({ ...message, content: event.message, state: "denied" }));
           } else if (event.type === "approval_required") {
@@ -234,7 +240,7 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
               },
             }));
           } else if (event.type === "error") {
-            const errorKind = chatErrorKindFromMessage(event.message);
+            const errorKind = chatErrorKindFromMessage(event.message, event.code);
             updateAssistant((message) => ({ ...message, state: "error", errorKind }));
           }
         },

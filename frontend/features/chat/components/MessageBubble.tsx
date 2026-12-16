@@ -18,6 +18,7 @@ const ERROR_MESSAGE_KEYS = {
   emptyAnswer: "errors.emptyAnswer",
   modelFailed: "errors.modelFailed",
   retrievalFailed: "errors.retrievalFailed",
+  rateLimited: "errors.rateLimited",
   generic: "errors.generic",
 } as const satisfies Record<ChatErrorKind, string>;
 
