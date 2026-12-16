@@ -66,7 +66,7 @@
 ## البيانات والبنية
 
 - **Seed idempotent للحسابات التجريبية:** admin/sales/hr في `auth.users` + `profiles`.
-- **Migrations:** 001 (`messages.sources`)، 002 (RLS)، 003 (`audit_logs` + حالات المستندات + bucket خاص 20MB + policies)، 004 (`audit_logs.actor_id`/`documents.uploaded_by` → `ON DELETE SET NULL` + عمليات الموظفين في `audit_logs.action`)، **005 (ضمان نسخة Active واحدة: إصلاح المكرر + partial unique index) — اتنفّذ على Supabase**، **006 (`it_tickets` + توسيع CHECKs بتاع `audit_logs` + RLS) — اتنفّذ على Supabase (2026-11-25)**، **007 (checkpointer tables بتاع LangGraph: `checkpoints`/`checkpoint_blobs`/`checkpoint_writes` + RLS) — اتنفّذ على Supabase (2026-11-25).**
+- **Migrations:** 001 (`messages.sources`)، 002 (RLS)، 003 (`audit_logs` + حالات المستندات + bucket خاص 20MB + policies)، 004 (`audit_logs.actor_id`/`documents.uploaded_by` → `ON DELETE SET NULL` + عمليات الموظفين في `audit_logs.action`)، **005 (ضمان نسخة Active واحدة: إصلاح المكرر + partial unique index) — اتنفّذ على Supabase**، **006 (`it_tickets` + توسيع CHECKs بتاع `audit_logs` + RLS) — اتنفّذ على Supabase (2026-11-25)**، **007 (checkpointer tables بتاع LangGraph: `checkpoints`/`checkpoint_blobs`/`checkpoint_writes` + RLS) — اتنفّذ على Supabase (2026-11-25)**، **008 (`conversations.pinned_at` + index ترتيب القائمة) — لسه ما اتنفّذش على Supabase.**
 - **اعتماديات مثبتة:** إصدارات pypdf/python-docx/pdf/docx/frontmatter/splitters وreact-markdown/remark-gfm مسجلة في ملفات المتطلبات.
 
 ---
@@ -385,6 +385,68 @@
 - التحقق التفاعلي في المتصفح (أول رد ثم URL بدون reload، New chat، تبديل محادثة أثناء stream، موافقة معلقة قديمة/جديدة، incomplete) لسه محتاج تشغيل يدوي/E2E.
 
 **الحالة:** التنفيذ والفحوصات الثابتة تمت؛ اختبار المتصفح اليدوي/E2E مطلوب
+
+---
+
+## 2026-12-16 — تنظيف Sources وتفضيل الموديل وأخطاء الـstream في الـfrontend
+
+**تم:**
+- **Sources:** الـbadges بقت badge واحد لكل `doc_id + version` مهما تعددت الـchunks. الـbadge بقى `<button>` فيه `aria-expanded`/`aria-controls` ويفتح region مرتبط يعرض اسم المستند والإصدار وعدد المقاطع المستخدمة والأقسام الفريدة المستخرجة من `section` metadata (مع fallback واضح لو مفيش تفاصيل أقسام). الـUI بيستخدم tokens الـDesign-System ويدعم RTL/الوضع الليلي، والـdoc title والأقسام عليها `translate="no"`.
+- **Model preference:** اختيار الموديل بقى يتخزن لكل مستخدم في `localStorage` بمفتاح `company-ai-assistant:chat-model:v1:{userId}` عن طريق `useModels`، ويرجع تلقائياً عند تحميل القائمة لو لسه متاح. لو المحفوظ اختفى بيتم fallback لأول موديل متاح مع تحديث التفضيل وإظهار تنبيه `modelChanged`؛ لو التخزين متاحش (blocked/private mode) الاختيار بيفضل شغال in-memory. مسار 422 فاضل بعرض `notices.modelUnavailable` بتاعه من غير ما يتغير عقد SSE.
+- **Stream errors:** `event: error` بقى يتصنف من نصه إلى `emptyAnswer` / `modelFailed` / `retrievalFailed` / `generic` (تطابق تام مع رسائل الـbackend المعروفة فقط)، والـUI بيعرض رسالة محلية محددة لكل نوع في العربي والإنجليزي بدل الرسالة العامة، وأي نص تقني/غير معروف بيتعرض كـ`generic` من غير تسريب نص الـbackend.
+- اختبارات `node --test` جديدة في `frontend/scripts/chatLogic.test.mjs` لتجميع المصادر (بما فيها نفس المستند بإصدارين وsection metadata بأشكال مختلفة)، تخزين الموديل لكل مستخدم وfallback وحالات التخزين الممنوع، وتصنيف أخطاء الـstream.
+
+**ملفات اتعملت/اتعدلت:**
+- `frontend/features/chat/components/MessageBubble.tsx` — badges المصادر القابلة للفتح بالتفاصيل + عرض الأخطاء المصنفة
+- `frontend/features/chat/hooks/useModels.ts` و`frontend/store/chatStore.ts` — استرجاع/حفظ تفضيل الموديل لكل مستخدم و`modelChanged`
+- `frontend/features/chat/hooks/useChat.ts` و`frontend/features/chat/types.ts` — `modelChanged` في `ChatNotice`، تصنيف `error` event، و`errorKind` على الرسالة
+- `frontend/features/chat/components/ChatPanel.tsx` و`ChatComposer.tsx` — تمرير/عرض تنبيه تغيّر الموديل
+- `frontend/features/chat/lib/sources.ts` و`modelPreference.ts` و`chatErrors.ts` — المنطق النقي القابل للاختبار
+- `frontend/scripts/chatLogic.test.mjs` — الاختبارات الجديدة
+- `frontend/messages/en.json` و`frontend/messages/ar.json` — نصوص تفاصيل المصادر والتنبيه والأخطاء المحددة (وحذف `errors.model` القديم)
+- `docs/PRD.md` و`docs/Design-System.md` — توثيق سلوك المصادر وتفضيل الموديل
+- `docs/PROGRESS.md` — entry ده
+
+**ملاحظات/قرارات اتاخدت أثناء التنفيذ:**
+- مفيش تغيير في الـbackend ولا أسماء/عقد SSE ولا API ولا migration ولا dependency جديدة ولا commit. مالمسناش `ChatSessionProvider` ولا الراوتينج ولا الـsidebar ولا منطق الموافقة.
+- تعارض موثّق: الـPRD/Design-System كانوا بيوصفوا source badge إنه قابل للضغط، لكن الكود الفعلي كان `<li>` ثابت فيه tooltip بس. اتصلح لـbutton حقيقي مع region مرتبط، من غير tooltip-only (أفضل للكيبورد واللمس).
+- تكرار أسماء المستندات جوه نص الإجابة مش مشكلة frontend: `MarkdownContent` بيعرض النص كما هو، والتعليمات في `backend/app/llm/prompts.py` بتطلب ذكر عنوان المستند بعد كل claim. الحل لو مطلوب يبقى في الـprompt/الموديل مش في الـUI.
+- الـSSE `event: error` بيبعت `message` بس من غير `code`/`type`، والـbackend بيحوّل أخطاء OpenRouter كلها (بما فيها rate limit) لرسالة `MODEL_ERROR_MESSAGE`؛ فالـUI يقدر يميز الأنواع المعروفة بالنص فقط ومش قادر يفصل rate limit عن غيره. HTTP 422 لسه له مسار `modelUnavailable` مختلف.
+- `ux-writing` مش متاح منه غير `SKILL.md` (referenced voice-tone kit مش موجود)؛ تم اتباع مبادئ الـskill في النصوص. Web Interface Guidelines اتجابت واتراجع عليها التغييرات؛ مفيش findings جديدة في النطاق المعدّل.
+- التحقق المحلي: `npm test` (14/14)، `npm run lint`، `npx tsc --noEmit`، و`npm run build` كلهم عدّوا.
+- مفيش DOM/react test renderer ضمن الاعتماديات، فمفيش hook-mount tests للـ`useModels`/`useChat` من غير dependency جديدة؛ البديل اختبارات للمنطق النقي + checklist يدوي.
+
+**الحالة:** التنفيذ والفحوصات الثابتة تمت؛ اختبار المتصفح اليدوي/E2E لتفضيل الموديل بين المستخدمين، تفضيل محفوظ اختفى، رسائل أخطاء SSE، وسلوك source chips بالكيبورد/RTL/الوضع الليلي لسه مطلوب
+
+---
+
+## 2026-12-16 — Backend: إعادة تسمية/تثبيت/حذف نهائي للمحادثات
+
+**تم:**
+- **Migration 008 (`migrations/008_conversation_management.sql`):** عمود `conversations.pinned_at` (nullable timestamptz) + index `idx_conversations_user_list` على `(user_id, pinned_at desc nulls last, created_at desc)`. الـmigration idempotent ومفيش تغيير في RLS policies: `conversations_select_owner`/`conversations_update_owner` بيغطوا العمود الجديد، والحذف backend-only عن قصد (مفيش policy DELETE لـauthenticated).
+- **Store (`app/db/conversation_store.py`):**
+  - `ConversationSummary` زاد فيه `pinned: bool = False` (متوافق مع الاختبارات/العملاء القدام).
+  - `list_conversations` بيرتّب `pinned_at DESC NULLS LAST, created_at DESC, id DESC` — المثبّتة الأول والأحدث تثبيتاً، وبعدها الأحدث إنشاءً.
+  - `update_conversation(conversation_id, user_id, title=..., pinned=...)`: UPDATE واحدة بشرط الملكية؛ `pinned=None` بيسيب الحالة، `True` يستخدم `COALESCE(pinned_at, now())` (تثبيت idempotent)، `False` يفضيها.
+  - `delete_conversation(conversation_id, user_id)`: في transaction واحدة (`sessionmaker.begin`) بيمسح المحادثة بشرط `id + user_id` (والرسايل cascade)، وبعدها `checkpoint_writes`/`checkpoint_blobs`/`checkpoints` لنفس `thread_id = conversation_id`. أي فشل = rollback للكل؛ محادثة غير مملوكة بترجع `False` من غير لمس الـcheckpoints.
+- **API (`app/api/conversations.py`):** `PATCH /conversations/{id}` لتعديل `title` (trim، 1..200 حرف) و/أو `pinned` (لازم حقل واحد على الأقل؛ null صريح/فاضي/طويل = 422؛ 404 لغير المالك)، و`DELETE /conversations/{id}` (204، 404 لغير المالك). الحذف بياخد نفس `thread_lock` المشترك مع `/approve` (`app/core/thread_locks.py`) عشان مايتنفذش بالتوازي مع resume شغال.
+- **العنوان التلقائي:** بيحصل بس عند إنشاء المحادثة في `/chat` (`create_conversation` insert)؛ الأدوار الجاية بتضيف رسايل بس، فإعادة التسمية اليدوية عمرها ما تتكتب فوقها.
+- **اختبارات أوفلاين:** `scripts/test_conversation_management.py` (ترتيب pinned، validation، PATCH/DELETE ownership، معاملة الحذف والـcheckpoints، وعدم overwrite للعنوان في الأدوار الجاية) + إضافته لـCI.
+
+**ملفات اتعملت/اتعدلت:**
+- `backend/app/db/migrations/008_conversation_management.sql` (جديد)
+- `backend/app/core/thread_locks.py` (جديد — القفل المشترك بين `/approve` والحذف)
+- `backend/app/db/conversation_store.py` و`backend/app/db/schema.sql`
+- `backend/app/api/conversations.py` و`backend/app/api/chat.py`
+- `backend/scripts/test_conversation_management.py` و`.github/workflows/ci.yml`
+- `docs/PRD.md` و`docs/Tech-Stack.md` و`docs/Architecture.md` و`README.md` و`docs/PROGRESS.md`
+
+**ملاحظات/قرارات:**
+- مفيش audit_logs لإعادة التسمية/التثبيت/الحذف (المحادثات ملك الموظف ومش ضمن actions الـaudit المعتمدة).
+- مفيش تغيير في عقد SSE أو pending approval؛ الحذف بيمسح الـinterrupt/checkpoint للمحادثة بدل ما يسيبه يتيم.
+- القفل in-process بيحمي worker واحد (زي الموجود)؛ race الـ`/chat` المتزامن عبر workers لسه في الـBacklog. migration 008 **لسه ما اتنفّذتش على Supabase** ولازم تتنفّذ يدوياً.
+
+**الحالة:** التنفيذ واختبارات الأوفلاين تمت؛ migration 008 محتاج تنفيذ على Supabase، ومفيش DB integration test اتعمل في البيئة دي.
 
 ---
 

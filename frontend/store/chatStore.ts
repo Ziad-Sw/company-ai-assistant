@@ -3,7 +3,7 @@ import { create } from "zustand";
 type ChatState = {
   /** المحادثة المفتوحة دلوقتي في الواجهة — null = محادثة جديدة لسه ماتحفظتش. */
   activeConversationId: string | null;
-  /** الموديل المختار من الـdropdown — محادثة بس، مبيتخزنش في localStorage. */
+  /** الموديل المختار من الـdropdown — الاختيار النشط للعرض، وتفضيله لكل مستخدم متخزن في localStorage عن طريق useModels. */
   selectedModel: string | null;
   /**
    * عدّاد بيتزوّد لما محادثة جديدة تتضاف (أول رسالة) — الـsidebar بيعمل

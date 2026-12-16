@@ -37,13 +37,15 @@ export function ChatComposer({
   const noticeText =
     notice === "modelUnavailable"
       ? t("notices.modelUnavailable")
-      : notice === "approvalConflict"
-        ? t("approval.errors.conflict")
-        : notice === "sendFailed"
-          ? t("notices.sendFailed")
-          : notice === "turnIncomplete"
-            ? t("notices.turnIncomplete")
-            : null;
+      : notice === "modelChanged"
+        ? t("notices.modelChanged")
+        : notice === "approvalConflict"
+          ? t("approval.errors.conflict")
+          : notice === "sendFailed"
+            ? t("notices.sendFailed")
+            : notice === "turnIncomplete"
+              ? t("notices.turnIncomplete")
+              : null;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-4">

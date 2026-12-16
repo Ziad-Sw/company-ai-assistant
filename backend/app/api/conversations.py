@@ -1,7 +1,11 @@
-"""GET /conversations و GET /conversations/{id} — تاريخ المحادثات للـsidebar (PRD 10.3).
+"""إدارة المحادثات للـsidebar (PRD 10.3).
+
+- GET /conversations و GET /conversations/{id}: القراءة.
+- PATCH /conversations/{id}: إعادة تسمية و/أو تثبيت/فك تثبيت.
+- DELETE /conversations/{id}: حذف نهائي (المحادثة + الرسايل + checkpoints).
 
 الـuser_id بيجي من الـJWT المتحقق منه (app/auth/dependencies.py) — مش من
-الـclient — فكل موظف شايف محادثاته هو بس.
+الـclient — فكل موظف شايف/معدّل/حاذف محادثاته هو بس.
 """
 
 from typing import Annotated
@@ -9,16 +13,19 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints, model_validator
 
 from app.agent.graph import get_compiled_graph
 from app.auth.dependencies import AuthenticatedUser, get_current_user
+from app.core.thread_locks import thread_lock
 from app.db.conversation_store import (
     ConversationSummary,
     StoredMessage,
+    delete_conversation,
     find_conversation,
     list_conversations,
     list_messages,
+    update_conversation,
 )
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -29,6 +36,33 @@ class PendingApproval(BaseModel):
 
     tool: str
     arguments: dict[str, str]
+
+
+CONVERSATION_TITLE_MAX_CHARS = 200
+
+
+class ConversationUpdate(BaseModel):
+    """تعديل جزئي: عنوان غير فاضي و/أو حالة تثبيت — لازم واحد على الأقل."""
+
+    title: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=CONVERSATION_TITLE_MAX_CHARS,
+        ),
+    ] | None = None
+    pinned: bool | None = None
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> "ConversationUpdate":
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one of title or pinned.")
+        if "title" in self.model_fields_set and self.title is None:
+            raise ValueError("title cannot be null.")
+        if "pinned" in self.model_fields_set and self.pinned is None:
+            raise ValueError("pinned cannot be null.")
+        return self
 
 
 class ConversationDetail(ConversationSummary):
@@ -45,8 +79,38 @@ class ConversationDetail(ConversationSummary):
 def get_conversations(
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> list[ConversationSummary]:
-    """محادثات الموظف الحالي، الأحدث الأول."""
+    """محادثات الموظف الحالي: المثبّتة الأول، ثم الأحدث إنشاءً."""
     return list_conversations(user.user_id)
+
+
+@router.patch("/{conversation_id}", response_model=ConversationSummary)
+def patch_conversation(
+    conversation_id: UUID,
+    body: ConversationUpdate,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+) -> ConversationSummary:
+    """إعادة تسمية و/أو تثبيت/فك تثبيت محادثة يملكها الموظف."""
+    updated = update_conversation(
+        conversation_id,
+        user.user_id,
+        title=body.title,
+        pinned=body.pinned,
+    )
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="المحادثة مش موجودة.")
+    return updated
+
+
+@router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_conversation_endpoint(
+    conversation_id: UUID,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+) -> None:
+    """حذف نهائي لمحادثة الموظف وكل رسايلها وcheckpoints الـthread."""
+    async with thread_lock(str(conversation_id)):
+        deleted = await run_in_threadpool(delete_conversation, conversation_id, user.user_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="المحادثة مش موجودة.")
 
 
 async def _pending_approval(conversation_id: UUID) -> PendingApproval | None:

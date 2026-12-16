@@ -29,7 +29,6 @@ POST /chat — سؤال الموظف → agent (LangGraph) → إجابة من O
   والـretrieval/الـagent فشل استثناءً = مفيش أي كتابة.
 """
 
-import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, Iterable
@@ -48,7 +47,12 @@ from app.agent.nodes import EMPTY_ANSWER_MESSAGE
 from app.agent.state import new_turn_state_defaults
 from app.api.models import fetch_free_models_or_502
 from app.auth.dependencies import AuthenticatedUser, get_current_user
-from app.db.conversation_store import add_message, create_conversation, find_conversation
+from app.core.thread_locks import thread_lock
+from app.db.conversation_store import (
+    add_message,
+    create_conversation,
+    find_conversation,
+)
 from app.llm.prompts import NOT_FOUND_MESSAGE
 from app.rag.retrieval import RetrievedChunk
 
@@ -62,12 +66,6 @@ RETRIEVAL_ERROR_MESSAGE = "حصل خطأ في البحث في بيانات ال�
 NO_PENDING_APPROVAL_MESSAGE = "مفيش عملية معلّقة محتاجة موافقة في المحادثة دي."
 PENDING_APPROVAL_MESSAGE = "فيه عملية معلّقة محتاجة موافقة — وافق أو الغِها الأول."
 APPROVAL_FAILED_MESSAGE = "حصل خطأ أثناء تنفيذ العملية — جرّب تاني."
-
-# lock لكل conversation: يمنع طلبين approve متزامنين من استئناف نفس الـinterrupt
-# مرتين (double execution). in-process — بيحمي worker واحد؛ عبر workers الـpending
-# check في الداتابيز هو الحاجز (مع race ضيّق موثّق في PROGRESS Backlog).
-_thread_locks: dict[str, asyncio.Lock] = {}
-
 
 class ChatRequest(BaseModel):
     message: Annotated[
@@ -85,14 +83,6 @@ class ApproveRequest(BaseModel):
     """قرار الموظف على العملية المعلّقة — approved=True ينفذ، False يلغي."""
 
     approved: bool
-
-
-def _thread_lock(thread_id: str) -> asyncio.Lock:
-    lock = _thread_locks.get(thread_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _thread_locks[thread_id] = lock
-    return lock
 
 
 async def require_free_model(body: ChatRequest) -> ChatRequest:
@@ -178,7 +168,7 @@ async def _resume_pending_approval(conversation_id: UUID, approved: bool) -> dic
     """يستأنف الـinterrupt المعلّق تحت lock لكل محادثة — 409 لو مفيش pending فعلاً."""
     graph = get_compiled_graph()
     config = {"configurable": {"thread_id": str(conversation_id)}}
-    async with _thread_lock(str(conversation_id)):
+    async with thread_lock(str(conversation_id)):
         snapshot = await graph.aget_state(config)
         if not snapshot.next or not getattr(snapshot, "interrupts", ()):
             raise HTTPException(

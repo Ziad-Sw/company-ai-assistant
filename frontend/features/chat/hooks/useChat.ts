@@ -7,6 +7,7 @@ import { ApiError } from "@/lib/api/client";
 import { useChatStore } from "@/store/chatStore";
 
 import { resolveChatApproval, streamChat, type ChatApprovalDecision } from "../api/chat";
+import { chatErrorKindFromMessage } from "../lib/chatErrors";
 import { conversationSnapshotFromDetail } from "../lib/conversationHistory";
 import { getConversation } from "@/features/conversations/api/conversations";
 
@@ -16,6 +17,7 @@ import type { ChatModel } from "../api/models";
 /** تنبيه فوق شريط الإدخال — النص في الـmessages حسب النوع. */
 export type ChatNotice =
   | "modelUnavailable"
+  | "modelChanged"
   | "sendFailed"
   | "approvalConflict"
   | "turnIncomplete";
@@ -212,8 +214,9 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
                 status: "pending",
               },
             }));
-          } else {
-            updateAssistant((message) => ({ ...message, state: "error" }));
+          } else if (event.type === "error") {
+            const errorKind = chatErrorKindFromMessage(event.message);
+            updateAssistant((message) => ({ ...message, state: "error", errorKind }));
           }
         },
       });

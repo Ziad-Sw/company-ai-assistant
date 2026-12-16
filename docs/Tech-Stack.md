@@ -32,8 +32,10 @@
 - `POST /chat` — streaming، بيعدي على الـLangGraph agent (409 لو المحادثة فيها عملية معلّقة محتاجة موافقة)
 - `POST /chat/{conversation_id}/approve` — استئناف إجراء معلّق على موافقة بشرية (HITL) بـ`{approved: bool}`؛ JSON `{message, sources}`، 404 لو مش محادثة الموظف، و409 لو مفيش pending
 - `GET /me` — هوية الموظف الحالي من الـJWT المتحقق منه و`profiles` (`user_id`, `role`, `full_name`)
-- `GET /conversations` — تاريخ محادثات الموظف الحالي
+- `GET /conversations` — تاريخ محادثات الموظف الحالي؛ المثبّتة الأول (الأحدث تثبيتاً) وبعدها الأحدث إنشاءً، وكل عنصر فيه `pinned`
 - `GET /conversations/{conversation_id}` — الرسايل + `pending_approval` (`{tool, arguments}` أو null) + `has_pending_approval` + `last_turn_incomplete`؛ الـpending مصدره الـinterrupt الحقيقي في الـcheckpointer، والـincomplete للدور اللي آخره رسالة user ومفيش pending
+- `PATCH /conversations/{conversation_id}` — إعادة تسمية (`title` بعد trim، من 1 لـ200 حرف) و/أو تثبيت/فك تثبيت (`pinned: bool`)؛ بيرجّع `ConversationSummary` المحدّث، و404 لو المحادثة مش بتاعة الموظف
+- `DELETE /conversations/{conversation_id}` — حذف نهائي (204)؛ بيحذف المحادثة ورسايلها (cascade) وكل صفوف الـcheckpointer للـthread في transaction واحدة، و404 لو مش بتاعة الموظف
 - `GET /models` — قائمة الموديلات المجانية المتاحة من OpenRouter (ديناميكي)
 - `GET /admin/documents` — قائمة كل المستندات، مع فلترة بالـcategory والبحث بالاسم
 - `POST /admin/documents` — رفع مستند جديد (Admin فقط)
@@ -65,7 +67,7 @@
 | الجدول | المحتوى |
 |---|---|
 | `profiles` | id (uuid، PK، references `auth.users(id)`)، role (sales/hr/admin)، full_name، created_at — الإيميل مش عمود هنا، بييجي من `auth.users` وبيتدمج في طبقة التطبيق وقت الحاجة |
-| `conversations` | id، user_id، title، created_at |
+| `conversations` | id، user_id، title، pinned_at (nullable — migration 008)، created_at |
 | `messages` | id، conversation_id، role (user/assistant)، content، created_at |
 | `documents` | id، doc_id، title، category، access roles المسموحة، version، status (Active/Inactive/Processing/Failed)، uploaded_by، created_at |
 | `chunks` | id، document_id، content، embedding (vector)، metadata (jsonb: category, section, page) |

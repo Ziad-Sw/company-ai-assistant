@@ -14,6 +14,7 @@ flowchart TD
     User -- "2. POST /chat (Bearer JWT, SSE)" --> API
     User -- "POST /chat/{id}/approve" --> API
     User -- "GET /conversations/{id} (pending_approval / incomplete)" --> API
+    User -- "PATCH/DELETE /conversations/{id} (rename/pin/hard delete)" --> API
     API --> JWT
 
     subgraph Agent["LangGraph Agent (AsyncPostgresSaver Checkpointer)"]
@@ -66,5 +67,6 @@ flowchart TD
 - **Dual-layer Authorization:** `check_permission` enforces role-to-category and tool `allowed_roles` rules deterministically in Python before any retrieval or tool execution, backed by Postgres Row Level Security (RLS).
 - **Single Active Document Version:** Enforced by both a partial unique index (`documents(doc_id) WHERE status = 'active'`) and a shared transactional `activate_document_version` helper.
 - **Persistent HITL Interrupts:** `AsyncPostgresSaver` stores graph state and pending interrupts in Postgres, allowing `POST /chat/{conversation_id}/approve` to resume across worker restarts. `GET /conversations/{id}` reads the same checkpoint state to expose `pending_approval`, `has_pending_approval`, and `last_turn_incomplete`.
+- **Conversation Management:** `GET /conversations` orders pinned conversations first (`pinned_at DESC NULLS LAST`, then `created_at DESC`). `PATCH` and `DELETE` are owner-scoped; hard delete removes the conversation, cascaded messages, and all checkpointer rows for `thread_id = conversation_id` in one transaction, serialized with in-process approval locks.
 - **Deterministic Action Routing:** Explicit tool requests are detected before the category LLM call and routed through permission, selection, and `tool_gate`; they cannot be swallowed by the general path, and no extra LLM call is spent.
 - **JWT Verification:** Verifies tokens via cached Supabase JWKS first, falling back to `HS256` (`SUPABASE_JWT_SECRET`) with `aud` and `iss` validation.

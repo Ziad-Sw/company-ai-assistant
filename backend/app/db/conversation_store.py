@@ -19,6 +19,7 @@ class ConversationSummary(BaseModel):
     id: UUID
     title: str | None
     created_at: datetime
+    pinned: bool = False
 
 
 class StoredMessage(BaseModel):
@@ -30,12 +31,14 @@ class StoredMessage(BaseModel):
 
 
 def list_conversations(user_id: UUID) -> list[ConversationSummary]:
-    """محادثات الموظف، الأحدث الأول (PRD 10.3)."""
+    """محادثات الموظف: المثبّتة الأول (الأحدث تثبيتاً)، وبعدها الأحدث إنشاءً."""
     with get_session_factory().begin() as session:
         rows = session.execute(
             text(
-                "SELECT id, title, created_at FROM public.conversations "
-                "WHERE user_id = :user_id ORDER BY created_at DESC"
+                "SELECT id, title, created_at, (pinned_at IS NOT NULL) AS pinned "
+                "FROM public.conversations "
+                "WHERE user_id = :user_id "
+                "ORDER BY pinned_at DESC NULLS LAST, created_at DESC, id DESC"
             ),
             {"user_id": user_id},
         ).mappings()
@@ -47,12 +50,74 @@ def find_conversation(conversation_id: UUID, user_id: UUID) -> ConversationSumma
     with get_session_factory().begin() as session:
         row = session.execute(
             text(
-                "SELECT id, title, created_at FROM public.conversations "
+                "SELECT id, title, created_at, (pinned_at IS NOT NULL) AS pinned "
+                "FROM public.conversations "
                 "WHERE id = :conversation_id AND user_id = :user_id"
             ),
             {"conversation_id": conversation_id, "user_id": user_id},
         ).mappings().one_or_none()
         return ConversationSummary(**row) if row else None
+
+
+def update_conversation(
+    conversation_id: UUID,
+    user_id: UUID,
+    *,
+    title: str | None = None,
+    pinned: bool | None = None,
+) -> ConversationSummary | None:
+    """تعديل عنوان و/أو تثبيت المحادثة للمالك في UPDATE واحدة.
+
+    title=None معناها سيب العنوان الحالي (الـendpoint بيمنع null صريح).
+    pinned=None معناها سيب حالة التثبيت؛ True = ثبّت من غير ما تغيّر وقت التثبيت
+    لو كانت مثبّتة؛ False = افصل. None = مش موجودة أو مش بتاعة الموظف.
+    """
+    with get_session_factory().begin() as session:
+        row = session.execute(
+            text(
+                "UPDATE public.conversations "
+                "SET title = CASE WHEN :update_title THEN :title ELSE title END, "
+                "pinned_at = CASE "
+                "WHEN :pinned IS NULL THEN pinned_at "
+                "WHEN :pinned THEN COALESCE(pinned_at, now()) "
+                "ELSE NULL END "
+                "WHERE id = :conversation_id AND user_id = :user_id "
+                "RETURNING id, title, created_at, (pinned_at IS NOT NULL) AS pinned"
+            ),
+            {
+                "conversation_id": conversation_id,
+                "user_id": user_id,
+                "update_title": title is not None,
+                "title": title,
+                "pinned": pinned,
+            },
+        ).mappings().one_or_none()
+        return ConversationSummary(**row) if row else None
+
+
+def delete_conversation(conversation_id: UUID, user_id: UUID) -> bool:
+    """حذف نهائي للمالك: المحادثة + رسايلها (cascade) + checkpoints الـthread.
+
+    كل الـdeletes في transaction واحدة (sessionmaker.begin): لو أي statement فشل
+    بيحصل rollback للمحادثة/الرسايل/الـcheckpoints مع بعض. الـownership في شرط
+    الـDELETE نفسه، فمحادثة مش بتاعة الموظف بترجع False من غير أي حذف.
+    """
+    with get_session_factory().begin() as session:
+        deleted_id = session.execute(
+            text(
+                "DELETE FROM public.conversations "
+                "WHERE id = :conversation_id AND user_id = :user_id RETURNING id"
+            ),
+            {"conversation_id": conversation_id, "user_id": user_id},
+        ).scalar_one_or_none()
+        if deleted_id is None:
+            return False
+
+        params = {"thread_id": str(conversation_id)}
+        session.execute(text("DELETE FROM public.checkpoint_writes WHERE thread_id = :thread_id"), params)
+        session.execute(text("DELETE FROM public.checkpoint_blobs WHERE thread_id = :thread_id"), params)
+        session.execute(text("DELETE FROM public.checkpoints WHERE thread_id = :thread_id"), params)
+        return True
 
 
 def list_messages(conversation_id: UUID) -> list[StoredMessage]:

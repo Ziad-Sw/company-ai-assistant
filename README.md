@@ -15,6 +15,7 @@ Employees waste time searching across scattered documents (payment plans, proper
 - **Permission-Aware Retrieval:** Deterministic role checks (`sales`, `hr`, `admin`) inside the LangGraph flow **plus** Postgres Row Level Security (RLS) so unauthorized categories are never retrieved.
 - **Production-Shaped RAG:** Heading-aware chunking, `gemini-embedding-001` multilingual embeddings, `pgvector` similarity search with a relevance threshold (`0.60`), and a DB-enforced single-active-version guarantee per document.
 - **Human-in-the-Loop (HITL) Approvals:** Tools marked `requires_approval` (such as `create_it_ticket`) trigger a LangGraph `interrupt()` backed by `AsyncPostgresSaver`, emitting an `approval_required` SSE event and resuming via `POST /chat/{conversation_id}/approve`.
+- **Conversation Management:** Owner-scoped rename, pin/unpin, pinned-first history ordering, and atomic hard delete that also cleans up messages and LangGraph checkpoint state.
 - **Admin Lifecycle Management:** Dedicated `/admin/documents` (upload, replace with atomic version swap, reprocess, deactivate, audit log) and `/admin/employees` (create, edit role, reset password, delete with last-Admin protection).
 - **Evaluation & Observability:** Retrieval benchmarks (`hit@5 = 24/24`, `MRR = 1.000`, `precision@5 = 1.000` on the golden dataset), RAGAS quality evaluation (`faithfulness`, `answer_relevancy`, `context_precision`, `context_recall`), and optional LangSmith tracing.
 

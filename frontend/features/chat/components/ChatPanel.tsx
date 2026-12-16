@@ -59,7 +59,7 @@ export function ChatPanel() {
         isStreaming={chat.isStreaming}
         approvalPending={chat.approvalPending}
         onSend={chat.sendMessage}
-        notice={chat.notice}
+        notice={chat.notice ?? (models.modelChanged ? "modelChanged" : null)}
       />
     </div>
   );

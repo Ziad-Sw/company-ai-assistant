@@ -54,8 +54,12 @@ create table if not exists public.conversations (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles(id) on delete cascade,
   title text,
+  pinned_at timestamptz,             -- migrations/008: pin = now(), unpin = NULL
   created_at timestamptz not null default now()
 );
+
+create index if not exists idx_conversations_user_list
+  on public.conversations (user_id, pinned_at desc nulls last, created_at desc);
 
 -- 6) جدول messages — رسائل كل محادثة
 create table if not exists public.messages (
@@ -113,4 +117,5 @@ create index if not exists idx_it_tickets_employee_id on public.it_tickets(emplo
 
 -- ملحوظة: Row Level Security (RLS) للصلاحيات حسب الدور في migrations/002 (طبقة ثانوية —
 -- الحماية الفعلية في كود التطبيق)، وحالات documents الموسّعة (processing/failed) في 003،
--- وجدول it_tickets + توسيع CHECK بتاع audit_logs في 006.
+-- وجدول it_tickets + توسيع CHECK بتاع audit_logs في 006، وعمود conversations.pinned_at
+-- + index ترتيب القائمة في 008.
