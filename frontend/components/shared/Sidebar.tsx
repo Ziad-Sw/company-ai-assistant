@@ -36,11 +36,11 @@ export function Sidebar({ open, collapsed, onClose, onCollapse }: SidebarProps) 
   const tSidebar = useTranslations("common.sidebar");
   const fullName = useAuthStore((state) => state.profile?.fullName ?? "");
   const role = useAuthStore((state) => state.profile?.role ?? "");
-  const setActiveConversation = useChatStore((state) => state.setActiveConversation);
+  const startNewChat = useChatStore((state) => state.startNewChat);
 
   function handleNewChat() {
     onClose();
-    setActiveConversation(null);
+    startNewChat();
     router.push(`/${locale}/chat`);
   }
 

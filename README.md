@@ -3,7 +3,7 @@
 An end-to-end **Agentic AI** portfolio project built for **Reel Estate** (a fictional real estate company), demonstrating a production-shaped internal AI assistant with bilingual Arabic/English support, role-based access control, RAG, Human-in-the-Loop (HITL) approvals, evaluation, and tracing.
 
 > **Live Demo:** `[https://company-ai-assistant-alpha.vercel.app]`
-> **Demo Video:** `[TBD — add screen-recording link after deployment]`
+> **Demo Video:** `[https://drive.google.com/file/d/17dlQP_3p78tS10Or0TDvR8jvWvEyMBIZ/view?usp=drive_link]`
 
 ## Why This Exists
 

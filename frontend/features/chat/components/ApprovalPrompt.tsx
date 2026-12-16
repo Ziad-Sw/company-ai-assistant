@@ -23,7 +23,6 @@ export function ApprovalPrompt({
   const t = useTranslations("chat.approval");
   const titleId = useId();
   const isTicket = approval.tool === "create_it_ticket";
-  const isRecovery = approval.recoveryOnly === true;
   const subject = isTicket ? argumentText(approval, "subject") : null;
   const description = isTicket ? argumentText(approval, "description") : null;
   const errorMessage =
@@ -34,7 +33,7 @@ export function ApprovalPrompt({
         : approval.error === "failed"
           ? t("errors.failed")
           : null;
-  const canDecide = approval.status !== "blocked" && (isTicket || isRecovery);
+  const canDecide = approval.status !== "blocked";
 
   return (
     <section
@@ -44,11 +43,9 @@ export function ApprovalPrompt({
     >
       <div>
         <p id={titleId} className="text-sm font-semibold text-foreground">
-          {isRecovery ? t("recoveryTitle") : isTicket ? t("title") : t("unsupportedTitle")}
+          {isTicket ? t("title") : t("unsupportedTitle")}
         </p>
-        {isRecovery ? (
-          <p className="mt-1 text-sm text-muted">{t("recoveryDescription")}</p>
-        ) : isTicket ? (
+        {isTicket ? (
           <div className="mt-2 space-y-1.5 border-s-2 border-primary ps-3 text-sm text-foreground">
             <p dir="auto" className="break-words">
               <span className="font-medium">{t("subject")}: </span>
@@ -78,7 +75,7 @@ export function ApprovalPrompt({
 
       {canDecide ? (
         <div className="flex flex-wrap gap-2">
-          {!isRecovery ? (
+          {isTicket ? (
             <Button
               size="sm"
               loading={approval.status === "resolving" && approval.decision === "approve"}

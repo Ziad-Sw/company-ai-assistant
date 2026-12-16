@@ -41,7 +41,9 @@ export function ChatComposer({
         ? t("approval.errors.conflict")
         : notice === "sendFailed"
           ? t("notices.sendFailed")
-          : null;
+          : notice === "turnIncomplete"
+            ? t("notices.turnIncomplete")
+            : null;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-4">

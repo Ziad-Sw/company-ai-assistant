@@ -61,7 +61,8 @@
     },
     "notices": {
       "modelUnavailable": "The model you selected is no longer available — we picked the first available one. You can choose another from the list.",
-      "sendFailed": "No answer came back — check your connection and try again."
+      "sendFailed": "No answer came back — check your connection and try again.",
+      "turnIncomplete": "We couldn't finish the last reply, so your last question has no answer yet. Send it again to retry."
     },
     "denied": {
       "title": "Not allowed for your role"
@@ -72,8 +73,6 @@
     },
     "approval": {
       "title": "Review this IT support ticket",
-      "recoveryTitle": "A request may still be awaiting your decision",
-      "recoveryDescription": "Its details aren't available in this chat view. You can safely cancel it, or open another conversation.",
       "subject": "Subject",
       "description": "Description",
       "missingSubject": "No subject provided",

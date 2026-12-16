@@ -1,19 +1,24 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 
 import { ApiError } from "@/lib/api/client";
 import { useChatStore } from "@/store/chatStore";
 
 import { resolveChatApproval, streamChat, type ChatApprovalDecision } from "../api/chat";
-import { getConversation, type ConversationDetail } from "@/features/conversations/api/conversations";
+import { conversationSnapshotFromDetail } from "../lib/conversationHistory";
+import { getConversation } from "@/features/conversations/api/conversations";
 
 import type { ChatMessage, PendingChatApproval } from "../types";
 import type { ChatModel } from "../api/models";
 
 /** تنبيه فوق شريط الإدخال — النص في الـmessages حسب النوع. */
-export type ChatNotice = "modelUnavailable" | "sendFailed" | "approvalConflict";
+export type ChatNotice =
+  | "modelUnavailable"
+  | "sendFailed"
+  | "approvalConflict"
+  | "turnIncomplete";
 
 /** حالة تحميل الـhistory للمحادثة الموجودة. */
 export type HistoryState = "loading" | "ready" | "notFound" | "failed";
@@ -32,36 +37,6 @@ function newMessageId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random()}`;
-}
-
-function messagesFromHistory(detail: ConversationDetail): ChatMessage[] {
-  return detail.messages.map((message) => ({
-    id: message.id,
-    role: message.role,
-    content: message.content,
-    sources: message.role === "assistant" ? (message.sources as ChatMessage["sources"]) : null,
-  }));
-}
-
-function messagesWithPendingRecovery(detail: ConversationDetail): ChatMessage[] {
-  const chatMessages = messagesFromHistory(detail);
-  const lastMessage = detail.messages.at(-1);
-  if (lastMessage?.role === "user") {
-    // الـbackend بيحفظ رسالة المستخدم فقط لما يوقف الـgraph لموافقة.
-    chatMessages.push({
-      id: `approval-recovery-${lastMessage.id}`,
-      role: "assistant",
-      content: "",
-      sources: null,
-      approval: {
-        tool: "unknown",
-        arguments: {},
-        status: "pending",
-        recoveryOnly: true,
-      },
-    });
-  }
-  return chatMessages;
 }
 
 function updatePendingApproval(
@@ -88,56 +63,117 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
   const [historyState, setHistoryState] = useState<HistoryState>(conversationId ? "loading" : "ready");
   const [isStreaming, setIsStreaming] = useState(false);
   const [notice, setNotice] = useState<ChatNotice | null>(null);
+  const [hasPendingApproval, setHasPendingApproval] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
-  const pendingApprovalRef = useRef<string | null>(null);
   const resolvingApprovalRef = useRef(false);
-  const conversationIdRef = useRef(conversationId);
+  const activeConversationIdRef = useRef<string | null>(conversationId);
+  const loadedConversationIdRef = useRef<string | null>(null);
+  const routeConversationIdRef = useRef<string | null>(conversationId);
+  const sessionVersionRef = useRef(0);
+  const isStreamingRef = useRef(false);
+  const hasPendingApprovalRef = useRef(false);
   const bumpConversations = useChatStore((state) => state.bumpConversations);
+  const newChatRequestVersion = useChatStore((state) => state.newChatRequestVersion);
+  const handledNewChatRequestRef = useRef(newChatRequestVersion);
 
-  // إلغاء الـstream لو الصفحة اتقفلت أو اتبدلت محادثة — من غيره الـfetch بيكمل في الخلفية.
-  useEffect(() => () => abortRef.current?.abort(), []);
+  const abortActiveStream = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
+  const beginSession = useCallback(
+    (nextConversationId: string | null) => {
+      sessionVersionRef.current += 1;
+      abortActiveStream();
+      resolvingApprovalRef.current = false;
+      loadedConversationIdRef.current = null;
+      activeConversationIdRef.current = nextConversationId;
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      hasPendingApprovalRef.current = false;
+      setHasPendingApproval(false);
+      setMessages([]);
+      setNotice(null);
+    },
+    [abortActiveStream]
+  );
+
+  useEffect(
+    () => () => {
+      sessionVersionRef.current += 1;
+      abortRef.current?.abort();
+    },
+    []
+  );
 
   useEffect(() => {
-    if (conversationId !== null) conversationIdRef.current = conversationId;
-  }, [conversationId]);
+    routeConversationIdRef.current = conversationId;
+    if (conversationId === null) {
+      // Route reset: the external location changed, so clear the previous conversation.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      beginSession(null);
+      setHistoryState("ready");
+      return;
+    }
+    if (loadedConversationIdRef.current === conversationId) {
+      activeConversationIdRef.current = conversationId;
+      return;
+    }
 
-  // الـhistory للمحادثة الموجودة — مرة واحدة على التركيب (صفحة جديدة mount).
-  useEffect(() => {
-    if (conversationId === null) return;
+    beginSession(conversationId);
+    setHistoryState("loading");
+    const sessionVersion = sessionVersionRef.current;
     let cancelled = false;
     getConversation(conversationId)
       .then((detail) => {
-        if (cancelled) return;
-        const historyMessages = messagesWithPendingRecovery(detail);
-        setMessages(historyMessages);
-        pendingApprovalRef.current =
-          historyMessages.find((message) => message.approval)?.id ?? null;
+        if (cancelled || sessionVersion !== sessionVersionRef.current) return;
+        const snapshot = conversationSnapshotFromDetail(detail);
+        setMessages(snapshot.messages);
+        hasPendingApprovalRef.current = snapshot.hasPendingApproval;
+        setHasPendingApproval(snapshot.hasPendingApproval);
+        setNotice(snapshot.lastTurnIncomplete ? "turnIncomplete" : null);
+        loadedConversationIdRef.current = conversationId;
+        activeConversationIdRef.current = conversationId;
         setHistoryState("ready");
       })
       .catch((error) => {
-        if (cancelled) return;
+        if (cancelled || sessionVersion !== sessionVersionRef.current) return;
         setHistoryState(error instanceof ApiError && error.status === 404 ? "notFound" : "failed");
       });
     return () => {
       cancelled = true;
     };
-  }, [conversationId]);
+  }, [conversationId, beginSession]);
+
+  useEffect(() => {
+    if (handledNewChatRequestRef.current === newChatRequestVersion) return;
+    handledNewChatRequestRef.current = newChatRequestVersion;
+    if (conversationId !== null) return;
+    // "New chat" action resets the live session even when the route is already `/chat`.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    beginSession(null);
+    setHistoryState("ready");
+  }, [newChatRequestVersion, conversationId, beginSession]);
 
   async function sendMessage(text: string) {
+    const requestConversationId = activeConversationIdRef.current;
     if (
       !model ||
-      isStreaming ||
+      isStreamingRef.current ||
       historyState !== "ready" ||
-      pendingApprovalRef.current !== null
+      hasPendingApprovalRef.current
     ) {
       return;
     }
+    const sessionVersion = sessionVersionRef.current;
+    const isCurrentSession = () => sessionVersion === sessionVersionRef.current;
     const assistantId = newMessageId();
     setMessages((previous) => [
       ...previous,
       { id: newMessageId(), role: "user", content: text, sources: null },
       { id: assistantId, role: "assistant", content: "", sources: null },
     ]);
+    isStreamingRef.current = true;
     setIsStreaming(true);
     setNotice(null);
 
@@ -150,12 +186,15 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
       const { conversationId: createdId } = await streamChat({
         message: text,
         model,
-        conversationId,
+        conversationId: requestConversationId,
         signal: controller.signal,
         onConversationId: (id) => {
-          conversationIdRef.current = id;
+          if (!isCurrentSession()) return;
+          activeConversationIdRef.current = id;
+          loadedConversationIdRef.current = id;
         },
         onEvent: (event) => {
+          if (!isCurrentSession()) return;
           if (event.type === "token") {
             updateAssistant((message) => ({ ...message, content: message.content + event.text }));
           } else if (event.type === "done") {
@@ -163,7 +202,8 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
           } else if (event.type === "denied") {
             updateAssistant((message) => ({ ...message, content: event.message, state: "denied" }));
           } else if (event.type === "approval_required") {
-            pendingApprovalRef.current = assistantId;
+            hasPendingApprovalRef.current = true;
+            setHasPendingApproval(true);
             updateAssistant((message) => ({
               ...message,
               approval: {
@@ -177,17 +217,20 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
           }
         },
       });
-      if (conversationId === null && createdId) {
+      if (!isCurrentSession()) return;
+      if (requestConversationId === null && createdId) {
         bumpConversations();
-        if (pendingApprovalRef.current === null) {
+        if (!hasPendingApprovalRef.current) {
           onConversationCreated?.(createdId);
         }
       }
     } catch (error) {
+      if (!isCurrentSession()) return;
       if (error instanceof ApiError && error.status === 422) {
         // الموديل المختار اختفى من المجانية (PRD 10.4) — بنجيب القائمة من جديد
         // ونبلغ المستخدم، ومسودته محفوظة في مربع الكتابة.
         await reloadModels().catch(() => undefined);
+        if (!isCurrentSession()) return;
         setNotice("modelUnavailable");
       } else if (error instanceof DOMException && error.name === "AbortError") {
         return; // إلغاء مقصود (تنقّل/تقفيل) — مفيش حاجة نعملها.
@@ -197,18 +240,24 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
       // فشل قبل ما الـstream يبدأ: نشيل الـplaceholder الفاضي بتاع الرد.
       setMessages((previous) => previous.filter((message) => !(message.id === assistantId && message.content === "")));
     } finally {
-      setIsStreaming(false);
-      abortRef.current = null;
+      if (isCurrentSession()) {
+        isStreamingRef.current = false;
+        setIsStreaming(false);
+        if (abortRef.current === controller) abortRef.current = null;
+      }
     }
   }
 
   async function submitApproval(
     messageId: string,
     decision: ChatApprovalDecision,
-    activeConversationId: string
+    activeConversationId: string,
+    sessionVersion: number
   ) {
     const approvalResponse = await resolveChatApproval(activeConversationId, decision);
-    pendingApprovalRef.current = null;
+    if (sessionVersion !== sessionVersionRef.current) return;
+    hasPendingApprovalRef.current = false;
+    setHasPendingApproval(false);
     setMessages((previous) =>
       previous.map((message) =>
         message.id === messageId
@@ -222,24 +271,40 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
           : message
       )
     );
-    if (conversationId === null) onConversationCreated?.(activeConversationId);
+    if (routeConversationIdRef.current === null) onConversationCreated?.(activeConversationId);
   }
 
-  async function refreshAfterApprovalConflict(messageId: string, activeConversationId: string) {
+  async function refreshAfterApprovalConflict(
+    messageId: string,
+    activeConversationId: string,
+    sessionVersion: number
+  ) {
     try {
       const conversation = await getConversation(activeConversationId);
-      setMessages(messagesFromHistory(conversation));
-      pendingApprovalRef.current = null;
+      if (sessionVersion !== sessionVersionRef.current) return;
+      const snapshot = conversationSnapshotFromDetail(conversation);
+      setMessages(snapshot.messages);
+      hasPendingApprovalRef.current = snapshot.hasPendingApproval;
+      setHasPendingApproval(snapshot.hasPendingApproval);
+      loadedConversationIdRef.current = activeConversationId;
+      activeConversationIdRef.current = activeConversationId;
       setNotice("approvalConflict");
-      if (conversationId === null) onConversationCreated?.(activeConversationId);
+      if (routeConversationIdRef.current === null) onConversationCreated?.(activeConversationId);
     } catch {
+      if (sessionVersion !== sessionVersionRef.current) return;
       updatePendingApproval(setMessages, messageId, { status: "blocked", error: "refreshFailed" });
     }
   }
 
-  async function showApprovalFailure(error: unknown, messageId: string, activeConversationId: string) {
+  async function showApprovalFailure(
+    error: unknown,
+    messageId: string,
+    activeConversationId: string,
+    sessionVersion: number
+  ) {
+    if (sessionVersion !== sessionVersionRef.current) return;
     if (error instanceof ApiError && error.status === 409) {
-      await refreshAfterApprovalConflict(messageId, activeConversationId);
+      await refreshAfterApprovalConflict(messageId, activeConversationId, sessionVersion);
     } else if (error instanceof ApiError && error.status === 404) {
       updatePendingApproval(setMessages, messageId, { status: "blocked", error: "notFound" });
     } else {
@@ -250,16 +315,17 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
   async function resolveApproval(messageId: string, decision: ChatApprovalDecision) {
     if (resolvingApprovalRef.current) return;
     const approvalMessage = messages.find((message) => message.id === messageId);
-    const activeConversationId = conversationIdRef.current;
-    if (
-      !approvalMessage?.approval ||
-      !activeConversationId ||
-      (approvalMessage.approval.recoveryOnly && decision === "approve")
-    ) {
+    const activeConversationId = activeConversationIdRef.current;
+    if (!approvalMessage?.approval || !activeConversationId) {
+      setNotice("sendFailed");
+      return;
+    }
+    if (decision === "approve" && approvalMessage.approval.tool !== "create_it_ticket") {
       setNotice("sendFailed");
       return;
     }
 
+    const sessionVersion = sessionVersionRef.current;
     resolvingApprovalRef.current = true;
     setNotice(null);
     updatePendingApproval(setMessages, messageId, {
@@ -268,22 +334,20 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
       error: undefined,
     });
     try {
-      await submitApproval(messageId, decision, activeConversationId);
+      await submitApproval(messageId, decision, activeConversationId, sessionVersion);
     } catch (error) {
-      await showApprovalFailure(error, messageId, activeConversationId);
+      await showApprovalFailure(error, messageId, activeConversationId, sessionVersion);
     } finally {
-      resolvingApprovalRef.current = false;
+      if (sessionVersion === sessionVersionRef.current) resolvingApprovalRef.current = false;
     }
   }
-
-  const approvalPending = messages.some((message) => message.approval !== undefined);
 
   return {
     messages,
     historyState,
     isStreaming,
     notice,
-    approvalPending,
+    approvalPending: hasPendingApproval,
     sendMessage,
     resolveApproval,
   };

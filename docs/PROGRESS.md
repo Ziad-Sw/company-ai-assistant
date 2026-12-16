@@ -357,6 +357,37 @@
 
 ---
 
+## 2026-12-16 — ربط الـfrontend بحالة الموافقة/الرد الناقص + إصلاح New chat والتنقل بين المحادثات
+
+**تم:**
+- الـfrontend بقى بياخد حالة الموافقة والرد الناقص من حقول الـbackend (`pending_approval`/`has_pending_approval`/`last_turn_incomplete`) بدل تخمين الموافقة من آخر رسالة user. اتشال `recoveryOnly`، والموافقة المجهولة بقت قابلة للإلغاء فقط، والموافقة بـ`create_it_ticket` هي الوحيدة القابلة للموافقة.
+- أي رد ناقص (`last_turn_incomplete`) بيظهر تنبيه واضح فوق شريط الإدخال بالعربي والإنجليزي مع طلب إعادة إرسال السؤال. مفيش retry تلقائي لأن مفيش endpoint إعادة توليد في الـbackend، وإعادة الإرسال التلقائي كانت هتكرر رسالة المستخدم المحفوظة.
+- اتضاف `ChatSessionProvider` في `app/[locale]/(chat)/layout.tsx` و`ChatPanel` مشترك للصفحتين، فالجلسة تفضل mounted بين `/chat` و`/chat/{id}`؛ الـURL بيتحدث بعد أول رد من غير remount ولا إعادة جلب history.
+- `useChat` اتعاد بناؤه بإدارة session/version + `AbortController`: تبديل المحادثة أو بدء New chat يلغي الـstream الحالي، يفكّ قفل الـcomposer، يفضّي الرسايل والتنبيه، ويمنع أي chunks قديمة من التأثير على المحادثة الجديدة. زر New chat بيفضّي المحادثة حتى لو الـroute الحالي `/chat`.
+- اختبارات `node --test` جديدة لـ`conversationSnapshotFromDetail` و`conversationIdFromChatPath`: عدم اختراع موافقة من رسالة user فقط، عرض تفاصيل الموافقة الحقيقية، fallback الإلغاء عند flag بدون تفاصيل، إظهار incomplete بدون موافقة، وتمييز `/chat` من `/chat/{id}`.
+
+**ملفات اتعملت/اتعدلت:**
+- `frontend/features/chat/hooks/useChat.ts` — session/abort guards، history من snapshot الـbackend، incomplete notice
+- `frontend/features/chat/lib/conversationHistory.ts` و`frontend/features/chat/lib/chatRoute.ts` — mapping وroute parsing
+- `frontend/features/chat/components/ChatSessionProvider.tsx` و`ChatPanel.tsx` — جلسة مشتركة وواجهة مشتركة
+- `frontend/features/chat/components/ChatComposer.tsx` و`ApprovalPrompt.tsx` — تنبيه incomplete وموافقات backend-driven
+- `frontend/features/conversations/api/conversations.ts` و`frontend/features/chat/types.ts` — حقول وتypes
+- `frontend/store/chatStore.ts` و`frontend/components/shared/Sidebar.tsx` — `startNewChat` وإعادة الضبط
+- `frontend/app/[locale]/(chat)/layout.tsx` وصفحتي `chat` و`chat/[conversationId]` — provider مشترك وصفحات رقيقة
+- `frontend/messages/en.json` و`frontend/messages/ar.json` — نصوص التنبيه وحذف نصوص recovery غير المستخدمة
+- `frontend/scripts/chatState.test.mjs` — اختبارات `node --test`
+- `docs/PROGRESS.md` — entry ده
+
+**ملاحظات/قرارات اتاخدت أثناء التنفيذ:**
+- مفيش تغيير في الـbackend ولا أسماء/عقد SSE ولا dependency جديدة ولا commit.
+- استثناءات lint محلية مقصودة (`react-hooks/set-state-in-effect`) عند إعادة ضبط الحالة المتزامنة مع تغيّر route/New chat، لأنها مزامنة مع location خارجي وليست derived state.
+- التحقق المحلي: `npm test` (8/8)، `npm run lint`، و`npx tsc --noEmit` كلهم عدّوا. تحذير Node عن `MODULE_TYPELESS_PACKAGE_JSON` مجرد overhead للـ`.ts` imports في الاختبارات ومش فشل.
+- التحقق التفاعلي في المتصفح (أول رد ثم URL بدون reload، New chat، تبديل محادثة أثناء stream، موافقة معلقة قديمة/جديدة، incomplete) لسه محتاج تشغيل يدوي/E2E.
+
+**الحالة:** التنفيذ والفحوصات الثابتة تمت؛ اختبار المتصفح اليدوي/E2E مطلوب
+
+---
+
 ## Backlog — مشاكل معروفة مؤجلة
 
 - **ترتيب شاشة المستندات بعد التعطيل (`updated_at`):** تعطيل نسخة بيحدّث `updated_at` (`set_document_status` و`activate_document_version`)، فالنسخة القديمة (الآن Inactive) بتطلع فوق النسخة الحالية Active في قائمة إدارة المستندات (`ORDER BY d.updated_at DESC` في `document_store.list_documents`). ده مش جزء من ضمان النسخة الواحدة — سلوك متوارث. الحل المطلوب واحد من: عدم تحديث `updated_at` عند التعطيل، أو الترتيب بـ`created_at`/`version` بدل `updated_at`.

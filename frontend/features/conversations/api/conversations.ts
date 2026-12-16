@@ -15,8 +15,16 @@ export type StoredMessage = {
   created_at: string;
 };
 
+export type PendingApproval = {
+  tool: string;
+  arguments: Record<string, string>;
+};
+
 export type ConversationDetail = ConversationSummary & {
   messages: StoredMessage[];
+  pending_approval: PendingApproval | null;
+  has_pending_approval: boolean;
+  last_turn_incomplete: boolean;
 };
 
 export function listConversations(): Promise<ConversationSummary[]> {

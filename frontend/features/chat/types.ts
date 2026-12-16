@@ -4,7 +4,6 @@ export type PendingChatApproval = ChatApprovalRequest & {
   status: "pending" | "resolving" | "blocked";
   decision?: ChatApprovalDecision;
   error?: "notFound" | "refreshFailed" | "failed";
-  recoveryOnly?: boolean;
 };
 
 /** رسالة في واجهة الشات — جاية من الـhistory أو live من الـstream. */
