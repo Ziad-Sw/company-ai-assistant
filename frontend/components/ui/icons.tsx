@@ -247,6 +247,40 @@ export function UsersIcon({ size = "sm", className }: IconProps) {
   );
 }
 
+export function MoreIcon({ size = "sm", className }: IconProps) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className={iconClasses(size, className)}
+      fill="currentColor"
+    >
+      <circle cx="5" cy="12" r="1.75" />
+      <circle cx="12" cy="12" r="1.75" />
+      <circle cx="19" cy="12" r="1.75" />
+    </svg>
+  );
+}
+
+export function PinIcon({ size = "sm", className }: IconProps) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className={iconClasses(size, className)}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+    >
+      <path
+        d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-.88.44A2 2 0 0 0 6 14.78V16h12v-1.22a2 2 0 0 0-1.01-1.79l-.88-.44A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 /** مفتاح دائري — أكشنز إعادة تعيين الباسورد في جدول الموظفين (lucide key-round). */
 export function KeyIcon({ size = "sm", className }: IconProps) {
   return (

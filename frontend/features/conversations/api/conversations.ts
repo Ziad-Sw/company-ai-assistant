@@ -1,10 +1,16 @@
-import { apiJson } from "@/lib/api/client";
+import { ApiError, apiFetch, apiJson, errorMessageFrom } from "@/lib/api/client";
 
 /** محادثة من GET /conversations — backend/app/db/conversation_store.py. */
 export type ConversationSummary = {
   id: string;
   title: string | null;
   created_at: string;
+  pinned: boolean;
+};
+
+export type ConversationUpdate = {
+  title?: string;
+  pinned?: boolean;
 };
 
 export type StoredMessage = {
@@ -33,4 +39,22 @@ export function listConversations(): Promise<ConversationSummary[]> {
 
 export function getConversation(conversationId: string): Promise<ConversationDetail> {
   return apiJson<ConversationDetail>(`/conversations/${conversationId}`);
+}
+
+export function updateConversation(
+  conversationId: string,
+  update: ConversationUpdate
+): Promise<ConversationSummary> {
+  return apiJson<ConversationSummary>(`/conversations/${conversationId}`, {
+    method: "PATCH",
+    body: JSON.stringify(update),
+  });
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  const response = await apiFetch(`/conversations/${conversationId}`, { method: "DELETE" });
+  if (response.status === 404) return;
+  if (!response.ok) {
+    throw new ApiError(response.status, await errorMessageFrom(response));
+  }
 }

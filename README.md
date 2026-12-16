@@ -33,7 +33,7 @@ See [docs/Tech-Stack.md](docs/Tech-Stack.md) for the full technical specificatio
 ### Prerequisites
 - Python 3.12+
 - Node.js 20+
-- A Supabase project with the schema migrations applied (`supabase/migrations/`) and API keys for OpenRouter and Gemini.
+- A Supabase project with the schema migrations applied (`backend/app/db/migrations/`) and API keys for OpenRouter and Gemini.
 
 ### 1. Backend (`backend/`)
 ```bash
@@ -44,6 +44,11 @@ python -m venv .venv
 pip install -r requirements.txt
 cp .env.example .env
 # Fill in SUPABASE_URL, SUPABASE_SERVICE_KEY, DATABASE_URL, GEMINI_API_KEY, OPENROUTER_API_KEY
+```
+
+Apply any pending database migrations (idempotent; records already-applied migrations in `public.app_migrations` and skips them):
+```bash
+python -m scripts.apply_migrations
 ```
 
 Start the API server:

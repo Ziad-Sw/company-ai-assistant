@@ -32,6 +32,8 @@ PRD §9 يطلب قياس **faithfulness، answer relevancy، context precision�
 
 للحفاظ على عزل جودة RAG عن دقة التوجيه، تُثبّت الـcategory المتوقعة من الـdataset (نفس Philosophie `evaluate_retrieval.py`: "الcategory هنا هي الصح المتوقع، مش قرار الموديل").
 
+**موديل التوليد:** مش اسم ثابت في السكريبت — بيتختار وقت التشغيل من نفس قائمة/فلتر المنتج (`list_free_models()` ثم `choose_default_model()`: مجاني فعلاً + نصّي + tools + context كافي)، ولو الموديل فشل مؤقتاً الـclient بيعمل fallback/quarantine على بديل مؤهل. الاسم المختار بيتسجل في `generation_model` بمخرجات `ragas_results.json`. لو مفيش موديل مؤهل السكريبت بيفشل برسالة واضحة بدل ما يبعت لموديل مدفوع.
+
 ### зависимости المضافة
 - `backend/requirements.txt`: أُضيف `ragas==0.4.4` (مع التعديلات الناتجة: `openai==1.109.1`، `rich==13.9.4`، `tenacity==8.5.0` — راجع Commit diff).
 - `pip check` نضيف: لا كسور.
@@ -39,7 +41,7 @@ PRD §9 يطلب قياس **faithfulness، answer relevancy، context precision�
 
 ### تكلفة الطلبات (LLM as judge)
 كل سؤال يحتاج إلى:
-- **توليد الرد:** طلب OpenRouter واحد (الموديل المجاني المستخدم في المنتج).
+- **توليد الرد:** طلب OpenRouter واحد عادةً (الموديل المؤهل المختار من نفس فلتر المنتج)؛ لو فشل مؤقتاً قبل أول token ممكن يحصل fallback محدود لموديل مؤهل تاني.
 - **قاضي RAGAS (لكل مقياس):** faithfulness ≈ 2 طلبات، answer relevancy ≈ 1 طلب (+ إسقاطات)، context precision ≈ طلب لكل سياق (حتى 5)، context recall ≈ 1 طلب.
 - **الإجمالي التقديري:** حوالي 4–9 طلبات لكل سؤال (يعتمد على عدد السياقات)، بالإضافة إلى طلب التوليد.
 

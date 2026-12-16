@@ -78,6 +78,15 @@
 
 **حد حجم الملف:** 20MB للرفع (`max_file_size` على الـbucket، migration 003).
 
+**ترتيب الـmigrations وتطبيقها:** ملفات `backend/app/db/migrations/*.sql` بتتطبق بالترتيب من فولدر `backend/` والـvenv مفعّلة:
+```bash
+python -m scripts.apply_migrations
+```
+- الـrunner (`backend/scripts/apply_migrations.py`) بيسجّل الـmigrations المطبقة في `public.app_migrations`، والجدول ده عليه RLS مفعّل ومفيش صلاحيات لـ`anon`/`authenticated`.
+- أول تشغيل بيسجّل `001`–`007` كـlegacy baseline (كانت اتطبقت يدويًا من SQL Editor قبل وجود الـrunner) من غير إعادة تنفيذهم.
+- كل migration معلّقة بتتنفذ في transaction واحدة مع تسجيلها، وأول خطأ بيوقف التشغيل. إعادة التشغيل idempotent (`no pending migrations`).
+- الـoutput مابيطبعش `DATABASE_URL` ولا أي secrets.
+
 **الـ3 Categories المعتمدة لبيانات الشركة:**
 
 | Category | Sales | HR | Admin |
@@ -101,12 +110,19 @@
 
 | | الاختيار | التفاصيل |
 |---|---|---|
-| **LLM (المحادثة والـAgent)** | **OpenRouter** — الموديلات المجانية فقط | عن طريق OpenAI-compatible client؛ الـdropdown بيتملا ديناميكياً من الـmodels API ويعرض المجاني بس. حد: 50 request/يوم (20/دقيقة) بدون شراء، 1000/يوم بعد شراء $10 مرة واحدة (اختياري، مؤجل القرار) |
+| **LLM (المحادثة والـAgent)** | **OpenRouter** — الموديلات المجانية المؤهلة فقط | عن طريق OpenAI-compatible client؛ الـdropdown بيتملا ديناميكياً من الـmodels API ويعرض المؤهل بس (مجاني فعلاً + نصّي + tools + context كافي). حد: 50 request/يوم (20/دقيقة) بدون شراء، 1000/يوم بعد شراء $10 مرة واحدة (اختياري، مؤجل القرار) |
 | **Embeddings** | **Gemini embedding API** (`gemini-embedding-001`) | مجاني، متعدد اللغات (بيخدم دعم عربي/إنجليزي) — **منفصل تماماً عن الـLLM**: الـembeddings بتحوّل النص لـvectors للبحث، مش بتولّد ردود |
 
-⚠️ مش كل الموديلات المجانية في OpenRouter بتدعم tool calling — لازم التأكد من صفحة الموديل قبل إضافته للـdropdown.
+**فلتر الموديلات المؤهلة (`GET /models`):** القائمة مش كل موديل عليه `:free` — لازم يستوفي كل الشروط دي:
+- **مجاني فعلاً:** `prompt` و`completion` موجودين وصريحين صفر، وكل قيم `pricing` (زي `request` و`web_search` و`image` وغيرهم) صفر، ومفيش `overrides` (أسعار tiered للـprompts الطويلة). أي بند سعر غير صفر أو غير رقمي يستبعد الموديل.
+- **نصّي:** `input_modalities` فيه `text` و`output_modalities` = `["text"]` بالظبط.
+- **tool calling:** `"tools"` موجود في `supported_parameters` (الـagent محتاجها).
+- **context كافي:** `context_length >= 65,536` — أسوأ grounded prompt محسوب من الحدود الفعلية (~49,800 tokens: 10 رسايل history بسقف 4096 + 5 chunks × 650 + system/question + output 4096) مع هامش للـtokenizers.
+- **ترتيب ثابت:** الأكبر `context_length` أولاً ثم `id`؛ أول عنصر هو الافتراضي في الواجهة، فترتيب OpenRouter المتغيّر مالوش تأثير.
 
-**كاش قائمة الموديلات:** `GET /models` بيعمل cache 5 دقائق لقائمة OpenRouter المجانية (بيتجدد كل 5 دقائق مش كل طلب) — بيقلّل نداءات الـmodels API.
+**كاش قائمة الموديلات:** `GET /models` بيعمل cache 5 دقائق لقائمة OpenRouter المؤهلة (بيتجدد كل 5 دقائق مش كل طلب) — بيقلّل نداءات الـmodels API. لو الـrefresh فشل، بيخدم آخر قائمة ناجحة لحد ساعة كحد أقصى ثم يفشل بوضوح.
+
+**fallback وquarantine وقت التشغيل:** لو موديل رجع 429/5xx/خطأ شبكة أو stream فاضي **قبل أول token**، الـclient بيجرّب بديل مؤهل — بحد أقصى 3 موديلات في النداء الواحد (المطلوب + بديلين). الموديل الفاشل بيتحط في quarantine دقيقتين فبيتخطّى في الاختيار والـfallback. لو اتبعت token بالفعل مفيش fallback (مش هنكرر نص للمستخدم). أخطاء 400/401/403 مش مشكلة موديل، فبترجع فوراً بدون fallback أو quarantine.
 
 ## 5. Agent Orchestration
 
@@ -137,7 +153,7 @@
 **ضبط الحدود (قرارات auto — القيم مش في الـPRD، متقاسة من الداتا الحقيقية):**
 - **حد صلة الـtop-1 = 0.60** (`RETRIEVAL_RELEVANCE_THRESHOLD`): درجة أقل من كده = "مفيش نتائج" (رد جاهز، بدون LLM). القيمة متقاسة من `scripts/measure_similarity.py` (off-topic ≤0.51، on-topic ≥0.71).
 - **نطاق الشك = [0.60, 0.70)** (`SELF_CHECK_TRUSTED_SCORE`): عدّى حد الصلة بس مش ثقة كافية → هنا بس `self_check` بيسأل الـLLM. فوق 0.70 الثقة كافية، وتحت 0.60 الـretrieval رد أصلاً — فـLLM call بيقتصر على الحالات الرمادية (توفير quota).
-- **الرد الفاضي:** سقف 4096 tokens للإجابة + إعادة محاولة واحدة لو الـstream رجع فاضي (موديلات reasoning المجانية بتسحب الميزانية في الـreasoning). فشل/فراغ بعد الإعادة = `error` event واضح.
+- **الرد الفاضي:** سقف 4096 tokens للإجابة + fallback لموديل مؤهل تاني قبل أول token + إعادة محاولة واحدة لو الـstream رجع فاضي (موديلات reasoning المجانية بتسحب الميزانية في الـreasoning). فشل/فراغ بعد الإعادة = `error` event واضح.
 
 ### Human-in-the-loop (HITL) approvals
 
@@ -163,10 +179,10 @@
 
 | الأداة | الاستخدام |
 |---|---|
-| **RAGAS** | قياس جودة الـRAG: faithfulness، answer relevancy، context precision/recall — على golden dataset (30-50 سؤال). **القاضي (LLM judge) = Gemini `gemini-3.8-flash` (free tier)، مش OpenRouter** — فصل الحصة: judge-only، لا يُستخدم في أي رد employee-facing (التوليد في الـeval بيمر عبر OpenRouter = 1 طلب/سؤال، القاضي على Gemini مجاني). الـembeddings بتاعة القاضي على `gemini-embedding-001`. |
+| **RAGAS** | قياس جودة الـRAG: faithfulness، answer relevancy، context precision/recall — على golden dataset (30-50 سؤال). **القاضي (LLM judge) = Gemini `gemini-3.8-flash` (free tier)، مش OpenRouter** — فصل الحصة: judge-only، لا يُستخدم في أي رد employee-facing (التوليد في الـeval بيمر عبر OpenRouter = 1 طلب/سؤال عادةً، مع fallback محدود لموديل مؤهل لو فشل مؤقتاً قبل أول token، والقاضي على Gemini مجاني). الـembeddings بتاعة القاضي على `gemini-embedding-001`. |
 | **LangSmith** | tracing لكل خطوة في الـagent — **القرار النهائي (2026-11-27):** LangSmith لأن `langsmith` مثبت أصلاً (تبعية لـlanggraph) والتكامل مع LangGraph native (env vars + callback من غير SDK إضافي)، الـfree tier 5k traces/شهر من غير كارت. التفعيل conditional عبر `LANGSMITH_TRACING`/`LANGSMITH_API_KEY`/`LANGSMITH_PROJECT` — مقفول افتراضياً. |
 
-**قاعدة اختيار موديل الـeval (قرار auto — spec كان ساكت):** التوليد يستخدم موديل OpenRouter مجاني (نصّي) `GEN_MODEL`؛ لو رجع 429 من الـshared pool، بدّل لموديل `:free` تاني متاح (القائمة من `/models`) بدل ما توقف. القاضي ثابت على Gemini (`gemini-3.8-flash`) لأنه خارج حصة OpenRouter. الـgolden dataset بيرجع الـcategory المتوقعة (مش قرار الموديل) لعزل جودة الـRAG عن التوجيه.
+**قاعدة اختيار موديل الـeval (قرار auto — spec كان ساكت):** التوليد يستخدم موديل OpenRouter المؤهل اللي بيتختار وقت التشغيل من نفس list_free_models() وchoose_default_model() (يعني نفس فلتر المجاني/النص/tools/context) — مش اسم ثابت ممكن يختفي من القائمة. لو الموديل رجع 429/5xx/شبكة أو رد فاضي قبل أول token، الـclient بيجرّب بديل مؤهل ضمن نفس الـfallback/quarantine بتاع المنتج بدل ما يوقف. القاضي ثابت على Gemini (gemini-3.8-flash) لأنه خارج حصة OpenRouter. الـgolden dataset بيرجع الـcategory المتوقعة (مش قرار الموديل) لعزل جودة الـRAG عن التوجيه.
 
 ## 8. Deployment
 
@@ -194,11 +210,11 @@ company-ai-assistant/
 │   ├── features/
 │   │   /auth            → components, hooks (useAuth, useSession), api, types.ts
 │   │   /chat             → MessageBubble, ChatInput, ModelDropdown, StreamingIndicator; useChatStream
-│   │   /conversations     → ConversationList, ConversationItem (sidebar history)
+│   │   /conversations     → ConversationList, ConversationItem, RenameConversationModal, DeleteConversationModal; hooks/useConversations; lib/conversationList
 │   │   /admin-documents    → DocumentTable, DocumentFilters, DocumentUploader, CategoryPicker, VersionHistoryModal, AuditLogPanel
 │   │   /admin-employees     → EmployeeTable, EmployeeFilters, EmployeeForm, GeneratedCredentials, ResetPasswordModal, DeleteEmployeeConfirm, AuditLogPanel
 │   ├── components/
-│   │   /ui              → Button, Dropdown, Avatar, Modal (من design-system.md)
+│   │   /ui              → Button, Dropdown, Menu, Avatar, Modal, Input (من design-system.md)
 │   │   /shared            → Sidebar, Header, LanguageSwitcher
 │   ├── lib/
 │   │   /api/client.ts    → fetch wrapper + auth token attach

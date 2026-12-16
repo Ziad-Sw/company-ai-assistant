@@ -38,6 +38,7 @@ from openai import RateLimitError
 
 from app.agent.graph import build_graph
 import app.agent.graph as graph_mod
+from app.llm.openrouter_client import choose_default_model, list_free_models
 
 from ragas.dataset_schema import SingleTurnSample
 from ragas.embeddings import embedding_factory
@@ -53,10 +54,10 @@ BACKEND = Path(__file__).resolve().parents[1]
 DATASET_PATH = BACKEND / "eval" / "golden_dataset.json"
 REFERENCES_PATH = BACKEND / "eval" / "ragas_references.json"
 
-# موديل مجاني للتوليد (الذي يقيمه هذا السكريبت) وموديل للقاضي.
-# التوليد عبر OpenRouter (المسار الحقيقي للـagent) = 1 طلب/سؤال.
 # القاضي عبر Gemini (free tier منفصل، لا يُحسب من حد OpenRouter) لتوفير الحصة.
-GEN_MODEL = "nvidia/nemotron-3.5-lightning:free"
+# موديل التوليد بيتختار من نفس فلتر المنتج (مجاني فعلاً + tools + نص + context
+# كافي) وبيستخدم نفس fallback/quarantine بتاع الـruntime — مش اسم ثابت ممكن
+# يختفي من قائمة الموديلات المجانية.
 JUDGE_MODEL = "gemini-3.8-flash"
 
 SUBSET_IDS = ["PP-01", "PP-03", "CI-01"]
@@ -110,7 +111,17 @@ def patch_decide_category(golden_category: str) -> None:
     graph_mod.decide_category = _patched  # type: ignore[assignment]
 
 
-async def run_agent(question: str, role: str, category: str | None) -> tuple[str, list[str]]:
+async def select_generation_model() -> str:
+    """يختار موديل التوليد من نفس قائمة/فلتر المنتج — ويفشل بوضوح لو مفيش مؤهل."""
+    model = choose_default_model(await list_free_models())
+    if model is None:
+        raise RuntimeError("مفيش موديل OpenRouter مجاني مؤهل للتوليد دلوقتي — راجع GET /models.")
+    return model
+
+
+async def run_agent(
+    question: str, role: str, category: str | None, model: str
+) -> tuple[str, list[str]]:
     """يוצר رد + سياقات عبر مسار الـagent الفعلي (بدون write للداتابيز)."""
     patch_decide_category(category if category else "property_listings")
     graph = build_graph(None)
@@ -119,7 +130,7 @@ async def run_agent(question: str, role: str, category: str | None) -> tuple[str
         "role": role,
         "question": question,
         "conversation_id": None,
-        "model": GEN_MODEL,
+        "model": model,
         "_golden_category": category,
     }
     answer_parts: list[str] = []
@@ -176,6 +187,9 @@ async def main() -> int:
         ContextRecall(llm=judge),
     ]
 
+    generation_model = await select_generation_model()
+    print(f"Generation model: {generation_model}")
+
     before = openrouter_used()
     print(f"OpenRouter free-model requests used BEFORE: {before}")
 
@@ -184,7 +198,9 @@ async def main() -> int:
         case = cases[case_id]
         print(f"\n=== {case_id} ({case['category']}) ===")
         print(f"Q: {case['question']}")
-        answer, contexts = await run_agent(case["question"], case["role"], case["category"])
+        answer, contexts = await run_agent(
+            case["question"], case["role"], case["category"], generation_model
+        )
         print(f"A: {answer[:200]}")
         print(f"contexts: {len(contexts)}")
         sample = SingleTurnSample(
@@ -235,7 +251,7 @@ async def main() -> int:
 
     out = {
         "judge_model": JUDGE_MODEL,
-        "generation_model": GEN_MODEL,
+        "generation_model": generation_model,
         "openrouter_used_before": before,
         "openrouter_used_after": after,
         "openrouter_calls_used": after - before,

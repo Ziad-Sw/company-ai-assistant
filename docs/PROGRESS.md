@@ -450,6 +450,94 @@
 
 ---
 
+## 2026-12-16 — Frontend: إدارة المحادثات (إعادة تسمية/تثبيت/حذف)
+
+**تم:**
+- **قائمة إجراءات:** كل صف محادثة في الـsidebar بقى فيه زرار 3 نقط بيفتح `Menu` مشترك (`role="menu"`) فيه Rename وPin/Unpin وDelete. القائمة بتترسم في portal على `body` عشان transform/overflow الـsidebar مايقصّوهاش، وبتتحسب RTL/LTR وتفتح فوق لو المساحة تحت مش كفاية. الكيبورد مدعوم (أسهم/Home/End/Escape/Tab مع رجوع الـfocus للزرار)، والعنصر المعطّل أثناء الطلب بيتجاهل الضغط.
+- **API types:** `ConversationSummary` زاد فيه `pinned`، واتضافت `updateConversation` (PATCH) و`deleteConversation` (DELETE مع اعتبار 404 نجاح لأن المحادثة مش موجودة خلاص).
+- **تثبيت تفاؤلي:** التثبيت بينقل المحادثة فوراً لأول مجموعة المثبّتة، وإلغاء التثبيت بيرجّعها لمكانها حسب `created_at DESC`/`id DESC` زي ترتيب الـbackend، ولو الطلب فشل بيحصل rollback مع رسالة خطأ محددة لكل إجراء. المثبّتة بتظهر تحت heading "Pinned"/"المثبّتة" وبعدها باقي المحادثات، ومفيش heading فاضي.
+- **إعادة التسمية:** مودال فيه حقل عنوان مسبوق بعنوان المحادثة الحالية، تحقق inline: trim، ممنوع فاضي، وحد أقصى 200 code point (مطابق لعدّ Python)، مع أخطاء محددة للفشل/404. الحفظ بيحدّث الصف من رد الـPATCH من غير إعادة جلب القائمة.
+- **الحذف:** مودال تأكيد بيعرض اسم المحادثة وتحذير إن الحذف نهائي ومش قابل للتراجع، مع loading أثناء الطلب؛ الفشل بيسيب العنصر ويعرض رسالة جوه المودال. حذف محادثة غير مفتوحة مش بيلمس المحادثة المفتوحة. حذف المحادثة المفتوحة بينادي `prepareForDeletion` (يلغي الـstream الحالي، يبطل callbacks القديمة، ويفك pending approval) قبل الـDELETE، وبعد النجاح بينقل لمحادثة جديدة فاضية.
+- **Provider:** `ChatSessionProvider` اتنقل حوالين `AppShell` في `(chat)/layout.tsx` عشان `ConversationList` في الـsidebar توصل للجلسة، مع `useOptionalChatSession` عشان صفحات الـadmin (بره الـprovider) تفضل شغالة.
+- **Bug fix:** فشل التحميل الأول للقائمة بقى يعرض رسالة الخطأ بدل ما يفضل على "Loading conversations…" للأبد.
+- **Tests:** 9 اختبارات `node --test` جديدة للمنطق النقي (تجميع/ترتيب، pin/unpin + rollback، merge، حذف، deletion effect، تحقق العنوان بعدّ الـcode points) + نصوص en/ar.
+
+**ملفات اتعملت/اتعدلت:**
+- `frontend/features/conversations/api/conversations.ts` — `pinned` + `updateConversation`/`deleteConversation`
+- `frontend/features/conversations/lib/conversationList.ts` (جديد) — التجميع/الترتيب/الـvalidation/deletion effect
+- `frontend/features/conversations/hooks/useConversations.ts` (جديد) — تحميل القائمة وإجراءات pin/rename/delete مع optimistic rollback
+- `frontend/features/conversations/components/ConversationItem.tsx` و`ConversationList.tsx` — زرار القائمة، مجموعات Pinned، المودالز، رسائل الخطأ
+- `frontend/features/conversations/components/RenameConversationModal.tsx` و`DeleteConversationModal.tsx` (جديد)
+- `frontend/components/ui/Menu.tsx` (جديد) و`icons.tsx` (`MoreIcon`/`PinIcon`)
+- `frontend/components/ui/Modal.tsx` و`Input.tsx` — `initialFocusRef` ودعم `ref` لحقل الإدخال
+- `frontend/features/chat/hooks/useChat.ts` و`ChatSessionProvider.tsx` و`app/[locale]/(chat)/layout.tsx` — `prepareForDeletion`/`isConversationActive`/optional hook ونقل الـprovider
+- `frontend/messages/en.json` و`ar.json` — نصوص القائمة والمودالز والأخطاء
+- `frontend/scripts/conversationManagement.test.mjs` (جديد) — اختبارات الإدارة
+- `docs/PRD.md` و`docs/Design-System.md` و`docs/Tech-Stack.md` و`docs/PROGRESS.md` — التوثيق والـentry
+
+**ملاحظات/قرارات:**
+- مفيش تغيير في الـbackend ولا API contracts ولا SSE ولا dependency جديدة ولا migration جديدة ولا commit. الـbackend كان جاهز من المهمة السابقة؛ **migration 008 لسه لازم تتنفّذ على Supabase** وإلا أي قراءة/تعديل يعتمد على `pinned_at` هيفشل.
+- `Menu` اتضاف كـcomponent مشترك في `components/ui` لأنه action menu مختلف عن `Dropdown` (listbox اختيار)، والمودالز بتترسم في portal برضه عشان الـsidebar الموبايل عليه transform.
+- الحذف النهائي مش فيه Undo عن قصد (قرار الـPRD)؛ استخدمنا مودال تأكيد بأسلوب `DeleteEmployeeConfirm`. 404 في الحذف بيتعامل كنجاح، وفي إعادة التسمية بيهمسج رسالة إن المحادثة مش موجودة.
+- التحقق المحلي: `npm test` (23/23)، `npm run lint`، `npx tsc --noEmit`، و`npm run build` كلهم عدّوا. تحذير Node عن `MODULE_TYPELESS_PACKAGE_JSON` مجرد overhead للـ`.ts` imports في الاختبارات ومش فشل.
+- اختبار المتصفح اليدوي/E2E لسه مطلوب: قائمة الإجراءات بالكيبورد واللمس، RTL/الوضع الليلي، تثبيت/فك تثبيت مع فشل الشبكة، إعادة التسمية/الحذف، وحذف محادثة مفتوحة أثناء streaming أو pending approval.
+
+**الحالة:** التنفيذ والفحوصات الثابتة تمت؛ اختبار المتصفح اليدوي/E2E وتنفيذ migration 008 على Supabase مطلوبين
+
+---
+
+## 2026-12-16 — Database: تطبيق migration 008 + migration runner
+
+**تم:**
+- **تطبيق migration 008:** `008_conversation_management.sql` اتنفذت على قاعدة بيانات المشروع (Supabase) عبر `DATABASE_URL` من `backend/.env`؛ العمود `conversations.pinned_at` (nullable timestamptz) والـindex `idx_conversations_user_list` على `(user_id, pinned_at DESC NULLS LAST, created_at DESC)` موجودين والـindex valid. مفيش تغيير في RLS: `conversations` عليها RLS enabled وpolicies `insert_owner`/`select_owner`/`update_owner` زي ما هي (مفيش DELETE policy).
+- **Migration runner جديد:** `backend/scripts/apply_migrations.py` بيقرا `backend/app/db/migrations/*.sql` بالترتيب، بيسجّل المطبّق في `public.app_migrations` (عليه RLS مفعّل ومفيش grants لـ`anon`/`authenticated`)، بيعمل baseline لـ001–007 (اللي اتطبقت يدويًا قبل وجود الـrunner) من غير إعادة تنفيذهم، بينفذ كل migration معلّقة في transaction واحدة مع تسجيلها، وبيوقف عند أول خطأ. إعادة التشغيل idempotent (`no pending migrations`) ومابيطبعش `DATABASE_URL` ولا أي secrets.
+- migration 008 كانت آخر خطوة مطلوبة عشان backend/frontend conversation management يشتغلوا على Supabase.
+
+**ملفات اتعملت/اتعدلت:**
+- `backend/scripts/apply_migrations.py` (جديد)
+- `README.md` — تصحيح مسار الـmigrations إلى `backend/app/db/migrations/` وإضافة أمر التطبيق
+- `docs/Tech-Stack.md` — توثيق الـrunner وطريقة الاستخدام
+- `docs/PROGRESS.md` — الـentry ده
+
+**التحقق:**
+- قبل التطبيق (قراءة فقط): `conversations` = 38 صف، `messages` = 118 صف، وعمود `pinned_at` والـindex وجدول `public.app_migrations` مش موجودين.
+- بعد التطبيق: `conversations` = 38 صف، `messages` = 118 صف (بدون تغيير)، `pinned_at` nullable و0 صفوف معمولها backfill (NULL طبيعي)، والـindex valid/ready.
+- `public.app_migrations` فيه 001..008، وعليه RLS enabled ومفيش grants لـ`anon`/`authenticated`، وإعادة تشغيل `python -m scripts.apply_migrations` طلعت `no pending migrations`.
+- `ruff check scripts/apply_migrations.py` عدّى.
+- ملاحظة: اختبار DB integration للـAPI محتاج تشغيل مع السيرفر/MCP؛ والـmigration نفسها متطبقة ومتحققة.
+
+**الحالة:** migration 008 متطبقة على Supabase والـrunner جاهز؛ مفيش commit (مطلوب).
+
+---
+
+## 2026-12-16 — Backend: فلترة موديلات OpenRouter + fallback/quarantine + cache resilient
+
+**تم:**
+- **فلترة مؤهلة صارمة في `app/llm/openrouter_client.py`:** الموديل لازم يكون مجاني فعلاً (كل `pricing` = 0 و`prompt`/`completion` موجودين صريحين، مفيش `overrides`، وأي بند زي `request`/`web_search` غير صفر يستبعده)، نصّي الإدخال والإخراج، `"tools"` في `supported_parameters`، و`context_length >= 65,536` (أسوأ grounded prompt محسوب من الحدود الفعلية ≈49,800 tokens + هامش tokenizers). الردود الناقصة/الغريبة بتتخطّى بدل ما تفشل القائمة كلها.
+- **ترتيب ثابت وافتراضي حتمي:** القائمة مرتبة بـ`(-context_length, id)`؛ أول عنصر هو الافتراضي في الواجهة بدل الاعتماد على ترتيب OpenRouter المتغيّر.
+- **Cache resilient:** TTL خمس دقايق زي قبل، مع خدمة آخر قائمة ناجحة (stale) لو refresh فشل لحد ساعة كحد أقصى ثم رفع الخطأ؛ الـcache بيرجّع copies عشان الكولر مايعدّلش القائمة المخزنة. `force_refresh=True` بيتخطّى الـTTL بس لسه بيستفيد من الـstale عند الفشل.
+- **Runtime fallback محدود:** `complete_chat` و`stream_chat_completion` بيختاروا الموديل المطلوب ثم بدائل مؤهلة — بحد أقصى 3 موديلات في النداء. الـfallback بيحصل على 429/5xx/شبكة/رد فاضي أو stream فاضي **قبل أول token فقط**؛ بعد ما يتبعت token مفيش retry/fallback لنص مكرر. أخطاء 400/401/403 بترجع فوراً بدون fallback.
+- **Quarantine مؤقت:** الموديل اللي يفشل مؤقتاً بيتخطّى لدقيقتين في الاختيار والافتراضي والـfallback، والنجاح بيشيله من الـquarantine. كل الموديلات quarantined → محاولة واحدة بس بدل loop على الكل في retries.
+- **Eval alignment:** `scripts/evaluate_ragas.py` بقى يختار موديل التوليد وقت التشغيل من نفس `list_free_models()`/`choose_default_model()` بدل `GEN_MODEL` الثابت، ولو مفيش مؤهل يفشل برسالة واضحة؛ الاسم المختار بيتسجل في النتائج.
+- **اختبارات أوفلاين:** `scripts/test_model_selection.py` الجديد يغطي الفلترة/الترتيب/حد الـcontext، TTL/stale/force refresh، الـquarantine والـcandidate order، fallback في complete/stream قبل أول token فقط، وربط `/chat` validation بالقائمة. اتضاف لـCI.
+
+**ملفات اتعملت/اتعدلت:**
+- `backend/app/llm/openrouter_client.py`
+- `backend/scripts/evaluate_ragas.py`
+- `backend/scripts/test_model_selection.py` (جديد)
+- `.github/workflows/ci.yml`
+- `docs/Tech-Stack.md` و`docs/PRD.md` و`docs/Evaluation.md` و`docs/PROGRESS.md`
+
+**ملاحظات/قرارات:**
+- مفيش تغيير في عقد `GET /models` (`id/name/context_length`) ولا SSE events ولا frontend ولا migration ولا dependency جديدة ولا commit؛ فلتر الـbackend كفاية إن الواجهة تفضل شغالة، والافتراضي بقى أول عنصر في القائمة المرتبة.
+- `_MIN_MODEL_CONTEXT_LENGTH = 65,536` مختار من أسوأ حالة محسوبة (اعتبار متحفظ إن الـ10 history messages كلهم عند سقف 4096 tokens)؛ على OpenRouter الحالي أصغر موديل مؤهل context=100,000، فالحد مش بيستبعد حد من القائمة الحالية بس بيحمي من تغييرات مستقبلية.
+- الـquarantine in-memory لكل worker (TTL دقيقتين) ومش persisted — مقصود لأنه transient failure مش حالة داتابيز.
+- التحقق المحلي: `python -m scripts.test_model_selection` + كل اختبارات CI الأوفلاين عدّوا، و`ruff check --select E9,F63,F7,F82 app scripts` عدّى. فحص read-only على `/models` الحقيقي رجّع 14 موديل مؤهل بنفس الفلتر.
+
+**الحالة:** التنفيذ والفحوصات الأوفلاين تمت؛ مفيش اختبار live chat/completions اتعمل (حفاظاً على الـquota)، ومفيش commit.
+
+---
+
 ## Backlog — مشاكل معروفة مؤجلة
 
 - **ترتيب شاشة المستندات بعد التعطيل (`updated_at`):** تعطيل نسخة بيحدّث `updated_at` (`set_document_status` و`activate_document_version`)، فالنسخة القديمة (الآن Inactive) بتطلع فوق النسخة الحالية Active في قائمة إدارة المستندات (`ORDER BY d.updated_at DESC` في `document_store.list_documents`). ده مش جزء من ضمان النسخة الواحدة — سلوك متوارث. الحل المطلوب واحد من: عدم تحديث `updated_at` عند التعطيل، أو الترتيب بـ`created_at`/`version` بدل `updated_at`.

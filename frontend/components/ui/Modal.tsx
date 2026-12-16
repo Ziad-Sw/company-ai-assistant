@@ -11,6 +11,8 @@ type ModalProps = {
   title: string;
   /** حجم اللوحة — الرفع/التأكيد sm، سجلات الـaudit والنسخ lg. */
   wide?: boolean;
+  /** حقل الإدخال اللي ياخد الـfocus بدل لوحة الـdialog (زي Rename). */
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
   children: React.ReactNode;
 };
 
@@ -20,19 +22,26 @@ type ModalProps = {
  * الـfocus أول ما يفتح (لوحة dialog أصلية مش <dialog> — من غير
  * showModal عشان نتحكم في الستايل على HTML خفيف متوافق).
  */
-export function Modal({ open, onClose, title, wide = false, children }: ModalProps) {
+export function Modal({
+  open,
+  onClose,
+  title,
+  wide = false,
+  initialFocusRef,
+  children,
+}: ModalProps) {
   const t = useTranslations("common.modal");
   const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    panelRef.current?.focus();
+    (initialFocusRef?.current ?? panelRef.current)?.focus();
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") onClose();
     }
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, initialFocusRef]);
 
   if (!open) return null;
 

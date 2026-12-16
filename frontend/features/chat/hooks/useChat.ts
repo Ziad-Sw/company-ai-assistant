@@ -108,6 +108,25 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
     []
   );
 
+  /** Stop the active stream and invalidate callbacks before deleting the open chat. */
+  const prepareForDeletion = useCallback(() => {
+    sessionVersionRef.current += 1;
+    abortActiveStream();
+    resolvingApprovalRef.current = false;
+    isStreamingRef.current = false;
+    setIsStreaming(false);
+    hasPendingApprovalRef.current = false;
+    setHasPendingApproval(false);
+  }, [abortActiveStream]);
+
+  /** True for the routed conversation and for a new chat that already got an id. */
+  const isConversationActive = useCallback(
+    (conversationId: string) =>
+      activeConversationIdRef.current === conversationId ||
+      routeConversationIdRef.current === conversationId,
+    []
+  );
+
   useEffect(() => {
     routeConversationIdRef.current = conversationId;
     if (conversationId === null) {
@@ -353,5 +372,7 @@ export function useChat({ conversationId, model, reloadModels, onConversationCre
     approvalPending: hasPendingApproval,
     sendMessage,
     resolveApproval,
+    prepareForDeletion,
+    isConversationActive,
   };
 }

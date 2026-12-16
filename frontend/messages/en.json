@@ -48,8 +48,41 @@
       "untitled": "Untitled conversation",
       "empty": "No conversations yet — your chats will appear here.",
       "listLabel": "Conversations",
+      "pinnedGroup": "Pinned",
+      "pinnedListLabel": "Pinned conversations",
       "loadingConversations": "Loading conversations…",
-      "loadFailed": "Couldn't load your conversations. Try again in a moment."
+      "loadFailed": "Couldn't load your conversations. Try again in a moment.",
+      "menuLabel": "Actions for {title}",
+      "pinFailed": "Couldn't pin the conversation — check your connection and try again.",
+      "unpinFailed": "Couldn't unpin the conversation — check your connection and try again.",
+      "actions": {
+        "rename": "Rename",
+        "pin": "Pin",
+        "unpin": "Unpin",
+        "delete": "Delete"
+      },
+      "renameModal": {
+        "title": "Rename conversation",
+        "label": "Conversation title",
+        "placeholder": "e.g. Payment plan questions",
+        "hint": "Up to {max} characters.",
+        "save": "Save title",
+        "cancel": "Cancel",
+        "errors": {
+          "empty": "Enter a title for this conversation.",
+          "tooLong": "Keep the title to {max} characters or fewer.",
+          "failed": "Couldn't rename the conversation — check your connection and try again.",
+          "notFound": "This conversation no longer exists. Close this and refresh the page."
+        }
+      },
+      "deleteModal": {
+        "title": "Delete conversation",
+        "body": "Delete “{title}” permanently?",
+        "warning": "This deletes the conversation and all its messages for good — you can't get it back. If it's open now, you'll be taken to a new chat.",
+        "confirm": "Delete permanently",
+        "cancel": "Cancel",
+        "failed": "Couldn't delete the conversation — check your connection and try again."
+      }
     },
     "model": {
       "label": "Model",

@@ -35,6 +35,7 @@ jobs:
           python -m scripts.test_self_check
           python -m scripts.test_turn_isolation
           python -m scripts.test_action_routing_pending
+          python -m scripts.test_model_selection
           python -m scripts.test_conversation_management
 
   frontend:

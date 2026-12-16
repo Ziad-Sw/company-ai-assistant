@@ -26,6 +26,11 @@ export function useChatSession(): ChatSessionValue {
   return session;
 }
 
+/** Sidebar renders on admin pages too, outside the chat provider. */
+export function useOptionalChatSession(): ChatSessionValue | null {
+  return useContext(ChatSessionContext);
+}
+
 /**
  * Keeps one chat session alive across `/chat` and `/chat/{id}` so the URL can
  * change after the first reply without remounting the hook or refetching history.
