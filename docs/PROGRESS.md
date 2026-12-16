@@ -1,6 +1,6 @@
 # Progress — Completed Features — Company AI Assistant
 
-> ملخص الميزات المكتملة فقط، بدون سجل زمني أو ملاحظات تنفيذ. آخر تحديث: 2026-11-25.
+> ملخص الميزات المكتملة فقط، بدون سجل زمني أو ملاحظات تنفيذ. آخر تحديث: 2026-12-16.
 
 ---
 
@@ -24,7 +24,7 @@
 
 - **`POST /chat` (SSE):** أحداث `token` / `done` / `denied` / `error` / `approval_required`، حفظ الرسائل والمصادر، و`X-Conversation-Id` في الـheader.
 - **`POST /chat/{conversation_id}/approve`:** استئناف graph معلّق على موافقة بشرية (`Command(resume=...)`) — JSON `{message, sources}`، 404 لو المحادثة مش بتاعة الموظف، و409 لو مفيش pending interrupt.
-- **`GET /conversations` و`/{id}`:** المحادثات والرسايل بالترتيب، بفحص ownership (404 موحد).
+- **`GET /conversations` و`/{id}`:** المحادثات والرسايل بالترتيب، بفحص ownership (404 موحد). تفاصيل المحادثة بقت ترجّع كمان `pending_approval` (`{tool, arguments}` أو null) و`has_pending_approval` من الـcheckpointer الحقيقي، و`last_turn_incomplete` للدور اللي آخره رسالة user ومفيش pending.
 - **`GET /models`:** الموديلات المجانية النصية فقط، مع cache 5 دقائق.
 - **إدارة المستندات (9 endpoints):** list/search/filter، get، upload، patch category/status، replace، reprocess، delete، versions، audit — مع `audit_logs`، منع التعديل أثناء processing، حد 20MB، ومنع النسخ المكررة.
 - **إدارة الموظفين (6 endpoints):** قائمة الموظفين مع إيميلاتهم من `auth.users` وفلترة role/بحث نصي، إضافة موظف بإيميل مولّد تلقائياً من الاسم الإنجليزي (ولاحقة رقمية عند التكرار) وباسورد مؤقت ترجع مرة واحدة، تعديل الاسم/role (الإيميل مش بيتغيّر)، reset password، حذف نهائي، وسجل عمليات لكل موظف (`GET /{id}/audit` — شغال حتى بعد حذفه) — مع `audit_logs` (add/edit_employee/reset_password/delete_employee)، رفض الأسماء غير الإنجليزية (400)، وcompensating delete.
@@ -33,9 +33,9 @@
 
 ## Backend — الـAgent
 
-- **LangGraph (9 nodes):** `load_history → rewrite_question → decide_category → check_permission → select_action → (retrieve → self_check → respond) | tool_gate` — الرفض و"مش لاقي" (من الـretrieval أو الـself-check) مخارج شرطية زي الأول.
+- **LangGraph (10 nodes):** `reset_turn_state → load_history → rewrite_question → decide_category → check_permission → select_action → (retrieve → self_check → respond) | tool_gate` — الرفض و"مش لاقي" (من الـretrieval أو الـself-check) مخارج شرطية زي الأول.
 - **إعادة صياغة السؤال (`rewrite_question`):** بتحوّل سؤال المتابع لسؤال مستقل قبل الـcategory routing؛ الـnodes اللي بعدها بتقرا `standalone_question` بدل `question`. مفيش history = مفيش LLM call (توفير quota)، وفشل النداء/الـparse = fallback للسؤال الأصلي (fail-open).
-- **سجل tools + HITL:** `select_action` بيختار tool deterministic من `app/agent/tools.py` (trigger keywords — بدون LLM call)، و`tool_gate` بيعمل `interrupt()` قبل أي tool بـ`requires_approval=True`. `create_it_ticket` هو أول tool: بيكتب تذكرة في `it_tickets` + سطر audit (`create_it_ticket`/`it_ticket`) في transaction واحدة، والـemployee_id من الـJWT مش من arguments.
+- **سجل tools + HITL:** طلب الإجراء الواضح بيتحدد deterministic من `app/agent/tools.py` قبل نداء category LLM (trigger keywords + action/info cues — بدون LLM call إضافي) وبيعدي على `check_permission` (بما فيه `allowed_roles`) و`select_action` و`tool_gate`؛ `tool_gate` بيعمل `interrupt()` قبل أي tool بـ`requires_approval=True`. `create_it_ticket` هو أول tool: بيكتب تذكرة في `it_tickets` + سطر audit (`create_it_ticket`/`it_ticket`) في transaction واحدة، والـemployee_id من الـJWT مش من arguments.
 - **self-check بين الـretrieval والإجابة:** node بتسأل الـLLM «الـchunks دي فيها إجابة فعلية للسؤال؟» وبترد "مش لاقي" لو لأ — بدل ما الموديل يخترع إجابة من context مالوش علاقة. **بيشتغل بس في نطاق الشك** (top-1 بين 0.60 و0.70) عشان مايضاعفش استهلاك الـLLM quota: فوق 0.70 الثقة كافية، وتحت 0.60 الـretrieval أصلاً رد "مش لاقي". فشل النداء أو رد غير مفهوم = fail-open (بنكمّل للرد العادي ونسجّل في اللوج).
 - **توجيه category بـLLM مع allowlist:** أي فشل أو رد غير معروف → fallback آمن (scope الـrole كامل)، وفحص الصلاحية كود deterministic.
 - **Memory:** آخر 10 رسايل من جدول `messages` لتغذية التوجيه والإجابة؛ والـ`AsyncPostgresSaver` بيحفظ interrupts في Postgres (`thread_id` = `conversation_id`) عشان الموافقة تفضل بعد restart.
@@ -56,7 +56,7 @@
 - **Sidebar + AppShell:** sidebar مشترك 280px + drawer للموبايل، طي/فتح، قايمة المحادثات، هوية الموظف، تسجيل خروج، وتفضيلات (theme/language) في الفوتر.
 - **عارض Markdown آمن:** react-markdown + GFM، من غير HTML خام ولا صور، وlinks بـ`noopener noreferrer`.
 - **Dark mode يدوي:** class-based، `ThemeToggle`، وinline script قبل أول paint لمنع الوميض.
-- **موافقات HITL في الشات:** `approval_required` بيظهر كفقاعة مراجعة inline بملخص مفهوم لتذكرة IT، مع Approve/Cancel وحالة تحميل؛ نتيجة `/approve` JSON بتظهر كرسالة assistant عادية، والإدخال بيتعطل لحد القرار. حالات 404/409 ليها رسائل واضحة. عند استعادة محادثة آخر رسالة فيها user فقط، الواجهة تعرض إلغاءً آمناً فقط لأن history ما بيرجعش تفاصيل الـcheckpoint.
+- **موافقات HITL في الشات:** `approval_required` بيظهر كفقاعة مراجعة inline بملخص مفهوم لتذكرة IT، مع Approve/Cancel وحالة تحميل؛ نتيجة `/approve` JSON بتظهر كرسالة assistant عادية، والإدخال بيتعطل لحد القرار. حالات 404/409 ليها رسائل واضحة. الواجهة الحالية لسه بتعرض إلغاءً آمناً عند استعادة محادثة آخر رسالة فيها user فقط؛ الـbackend بقى بيرجّع `pending_approval`/`has_pending_approval`/`last_turn_incomplete` في `GET /conversations/{id}`، وربط الواجهة بالحقول الجديدة مش ضمن التغيير الحالي.
 - **Tech-Stack.md — تصحيح drift وتوثيق جديد:** رجّعنا توثيق `GET /me` و`@supabase/supabase-js` وملاحظة JWKS-first/HS256 لأنها موجودة في الكود وكانت ناقصة من الملف؛ وأضفنا subsection يشرح HITL والـ`AsyncPostgresSaver` الفعلي. `rewrite_question` كان موثقاً بالفعل في وصف الفلو، فماضفناش تكرار.
 - **التحقق اليدوي (2026-11-25):** `GET /models` رجع HTTP 200. `npm run dev` اختار 3001 ثم انتهى لأن Next.js أبلغ عن instance قائم على 3000؛ تحققنا أن 3000 يرد HTTP 200 واستخدمناه. أُرسلت رسالة `create_it_ticket`؛ ظهر ملخص الموضوع والوصف كنص مفهوم بلا JSON خام، والموافقة أنشأت التذكرة وأظهرت رسالة المساعد مع ID. تجربة ثانية أظهرت `Request cancelled` و`Action cancelled at your request.`. في تجربة الاستعادة، غادرنا المحادثة المعلّقة ثم عدنا إليها؛ ظهر زر Cancel فقط بلا Approve، وبعد التحقق ألغينا الطلب لتنظيف الحالة.
 - **مبدّل اللغة:** en/ar مع تحديث المسار بـ`replace` و`dir` تلقائي.
@@ -327,6 +327,33 @@
 - التحقق المحلي: `py_compile` عدّى، وسكريبت `test_turn_isolation` كله عدّى محلياً مع stubs لوحدات `psycopg`/`psycopg_pool` (عشان الـimport المباشر لـ`app.agent.graph` لسه متوقف بسبب Application Control DLL block على `psycopg_binary._psycopg` / `ormsgpack`)؛ لازم يتشغّل من غير stubs في CI أو WSL كتحقق نهائي للـimport الحقيقي.
 
 **الحالة:** تم
+
+---
+
+## 2026-12-16 — طلب الإجراء reachable + pending approval/incomplete في تفاصيل المحادثة
+
+**تم:**
+- root-cause: `decide_category` كان بيرجّع `general` لطلبات الإجراء الطبيعية زي "محتاج أعمل تذكرة IT"، و`route_after_category` بيودّي `general` لـ`general_response` فبيتخطى `check_permission` و`select_action` و`tool_gate`. الـkeyword triggers كانت موجودة في `select_action` بس ومش بتتنادى في المسار ده. اتأكد من محادثات محفوظة (الرد كان "راجع فريق الدعم").
+- `decide_category` بقى بيفحص الـtool deterministic **قبل** نداء الـcategory LLM: `select_tool` بيستخدم `ToolSpec.matches` اللي بقى محتاج trigger keyword + action cue ومن غير info cue (عشان "إزاي أفتح تذكرة؟" يفضل معلومات). طلب الإجراء الواضح بيرجّع `pending_tool` و`is_general=False` ويعدي على نفس مسار الصلاحية/الاختيار/الـgate بدون أي LLM call إضافي؛ السؤال العادي/المعلومات لسه بيتصنّف بالـLLM زي الأول.
+- `ToolSpec` زاد عليه `allowed_roles` (`None` = كل الأدوار)، و`check_tool_permission` بيرجّع رسالة رفض واضحة. `check_permission` بيفحص صلاحية الـtool قبل أي approval (حاليًا `create_it_ticket` من غير تقييد — مفيش تقييد موثّق في الـPRD)، و`select_action` بيعيد استخدام `pending_tool` اللي اتحدد في `decide_category` بدل ما يعيد الاختيار.
+- `GET /conversations/{id}` بقى async وبيضيف: `pending_approval: {tool, arguments} | null` و`has_pending_approval: bool` — مصدرهم `graph.aget_state` + `snapshot.next` + `snapshot.interrupts` (نفس فحص `/approve`)؛ و`last_turn_incomplete: bool` = آخر رسالة user ومفيش pending. مفيش DB marker ولا migration ولا تغيير في عقد 404/SSE/`/approve`.
+- إضافة `backend/scripts/test_action_routing_pending.py` (real graph + InMemorySaver، الـLLM/retriever/tool run متعمولهم patch): طلب إجراء إنجليزي/عربي → interrupt بدون category call، سؤال معلومات → general بدون tool، approve ينفّذ مرة واحدة بهوية الـauth ثم 409، cancel مفيش تنفيذ، role مرفوض قبل approval، وتفاصيل المحادثة pending/incomplete/404. أضيف لسكريبتات CI الأوفلاين.
+
+**ملفات اتعملت/اتعدلت:**
+- `backend/app/agent/tools.py` — action/info cues، `is_action_request`، `allowed_roles`، `check_tool_permission`، `ToolSpec.matches`
+- `backend/app/agent/nodes.py` — deterministic tool intent في `decide_category` + فحص tool في `check_permission` + reuse في `select_action`
+- `backend/app/api/conversations.py` — `PendingApproval`، الحقول الجديدة، `aget_state`، `run_in_threadpool`
+- `backend/scripts/test_action_routing_pending.py` — اختبارات أوفلاين جديدة
+- `.github/workflows/ci.yml` — تشغيل الاختبار الجديد مع offline backend tests
+- `docs/Tech-Stack.md` و`docs/Architecture.md` — توثيق الفلو والحقول الجديدة
+- `docs/PROGRESS.md` — entry ده
+
+**ملاحظات/قرارات اتاخدت أثناء التنفيذ:**
+- مفيش تغيير في أسماء/شكل SSE ولا عقد `/approve`، ومفيش dependency جديدة ولا migration.
+- `last_turn_incomplete` مشتق من الرسايل ومش بيفرّق بين دور لسه شغال (in-flight) ودور فشل؛ `has_pending_approval` هو الفاصل الحاسم للموافقة الحقيقية. successful retry بيمسح الحالة تلقائيًا لأن آخر رسالة تبقى assistant.
+- التحقق المحلي: `py_compile` عدّى، والاختبار الجديد عدّى محلياً مع stubs لـ`langgraph.checkpoint.postgres`/`psycopg` بسبب Application Control DLL block؛ `ruff` مش متاح محلياً. الاختبارات الجديدة والقديمة محتاجة تشغيل غير stubbed في CI/WSL، ومفيش نداءات LLM حقيقية.
+
+**الحالة:** تم التنفيذ والتحقق الأوفلاين محلياً؛ التحقق النهائي في CI/WSL مطلوب
 
 ---
 

@@ -13,14 +13,15 @@ flowchart TD
     SupaAuth -- "Access Token (JWT)" --> User
     User -- "2. POST /chat (Bearer JWT, SSE)" --> API
     User -- "POST /chat/{id}/approve" --> API
+    User -- "GET /conversations/{id} (pending_approval / incomplete)" --> API
     API --> JWT
 
     subgraph Agent["LangGraph Agent (AsyncPostgresSaver Checkpointer)"]
         LoadHist["load_history"]
         Rewrite["rewrite_question (skipped if no history)"]
-        DecideCat["decide_category (LLM routing)"]
+        DecideCat["decide_category (deterministic tool intent -> LLM category routing)"]
         GenResp["general_response (role-aware capabilities)"]
-        CheckPerm["check_permission (deterministic role vs category)"]
+        CheckPerm["check_permission (deterministic role vs category + tool allowed_roles)"]
         Denied["Permission Denied (explicit reason)"]
         SelectAct["select_action (deterministic: tool vs RAG)"]
         ToolGate["tool_gate -> interrupt()"]
@@ -33,8 +34,8 @@ flowchart TD
     JWT --> LoadHist
     LoadHist --> Rewrite
     Rewrite --> DecideCat
-    DecideCat -- "general / off-topic" --> GenResp
-    DecideCat -- "company topic" --> CheckPerm
+    DecideCat -- "general / off-topic (non-action)" --> GenResp
+    DecideCat -- "company topic / explicit action request" --> CheckPerm
     CheckPerm -- "unauthorized" --> Denied
     CheckPerm -- "authorized" --> SelectAct
     SelectAct -- "tool (requires_approval)" --> ToolGate
@@ -62,7 +63,8 @@ flowchart TD
 
 ## Key Architectural Guarantees
 
-- **Dual-layer Authorization:** `check_permission` enforces role-to-category rules deterministically in Python before any retrieval or tool execution, backed by Postgres Row Level Security (RLS).
+- **Dual-layer Authorization:** `check_permission` enforces role-to-category and tool `allowed_roles` rules deterministically in Python before any retrieval or tool execution, backed by Postgres Row Level Security (RLS).
 - **Single Active Document Version:** Enforced by both a partial unique index (`documents(doc_id) WHERE status = 'active'`) and a shared transactional `activate_document_version` helper.
-- **Persistent HITL Interrupts:** `AsyncPostgresSaver` stores graph state and pending interrupts in Postgres, allowing `POST /chat/{conversation_id}/approve` to resume across worker restarts.
+- **Persistent HITL Interrupts:** `AsyncPostgresSaver` stores graph state and pending interrupts in Postgres, allowing `POST /chat/{conversation_id}/approve` to resume across worker restarts. `GET /conversations/{id}` reads the same checkpoint state to expose `pending_approval`, `has_pending_approval`, and `last_turn_incomplete`.
+- **Deterministic Action Routing:** Explicit tool requests are detected before the category LLM call and routed through permission, selection, and `tool_gate`; they cannot be swallowed by the general path, and no extra LLM call is spent.
 - **JWT Verification:** Verifies tokens via cached Supabase JWKS first, falling back to `HS256` (`SUPABASE_JWT_SECRET`) with `aud` and `iss` validation.

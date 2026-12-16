@@ -12,6 +12,8 @@ nodes الـagent (PRD قسم 6 — الفلو من السؤال للرد).
   فمستحيل محتوى البرومبت يأثر عليها (Tech-Stack.md قسم 3 و5).
 - select_action كود ثابت كمان: بيختار tool من سجل `app/agent/tools.py` بناءً
   على trigger keywords معلنة في الـToolSpec (مفيش LLM call إضافي — حد الـquota).
+  طلب الإجراء الواضح بيتحدد في decide_category قبل نداء category LLM عشان
+  مايبلعوش المسار العام، وcheck_permission بيفحص `allowed_roles` قبل أي approval.
   أي tool بـrequires_approval=True بيتنفذ **بس** عبر tool_gate، والـgate نفسه
   مش عارف أسماء الـtools — بيقرا الـflag من السجل.
 - tool_gate بيعمل `interrupt()` (LangGraph) قبل تنفيذ أي tool محتاج موافقة،
@@ -60,7 +62,13 @@ from app.agent.prompts import (
     build_query_rewrite_prompt,
 )
 from app.agent.state import AgentState, new_turn_state_defaults
-from app.agent.tools import cancelled_message, get_tool, is_arabic, select_tool
+from app.agent.tools import (
+    cancelled_message,
+    check_tool_permission,
+    get_tool,
+    is_arabic,
+    select_tool,
+)
 from app.db.conversation_store import list_messages
 from app.llm.openrouter_client import complete_chat, stream_chat_completion
 from app.llm.prompts import NOT_FOUND_MESSAGE, build_grounded_system_prompt
@@ -175,8 +183,23 @@ async def rewrite_question(state: AgentState) -> dict:
 
 
 async def decide_category(state: AgentState) -> dict:
-    """قرار الـagent: أنهي category ليها السؤال — LLM بـprompt-then-parse وallowlist صارم."""
-    prompt = build_category_decision_prompt(_effective_question(state), state["history"])
+    """قرار الـagent: أنهي category ليها السؤال — LLM بـprompt-then-parse وallowlist صارم.
+
+    قبل نداء الـLLM: طلب الإجراء الواضح (زي "محتاج تذكرة IT") بيتحسم deterministic
+    من سجل الـtools، عشان المسار العام مايبلعوش. ده بيوفّر نداء الـcategory
+    (quota) وبيضمن إن الطلب يعدّي على check_permission وselect_action وtool_gate.
+    """
+    question = _effective_question(state)
+    tool = select_tool(question)
+    if tool is not None:
+        return {
+            "decided_category": None,
+            "is_general": False,
+            "pending_tool": tool.name,
+            "pending_tool_arguments": {},
+        }
+
+    prompt = build_category_decision_prompt(question, state["history"])
     try:
         raw = await complete_chat(state["model"], [{"role": "user", "content": prompt}])
     except APIError as exc:
@@ -219,7 +242,23 @@ def parse_decided_category(raw: str) -> str | None:
 
 
 def check_permission(state: AgentState) -> dict:
-    """فحص الصلاحية — كود ثابت، بيتكلف عن resolve_categories (مصدر الحقيقة الواحد)."""
+    """فحص الصلاحية — كود ثابت، بيتكلف عن resolve_categories (مصدر الحقيقة الواحد).
+
+    لو فيه tool اتحدد deterministic في decide_category، بنفحص صلاحية الـrole
+    على الـtool الأول (لو الـToolSpec عنده allowed_roles) قبل أي approval.
+    """
+    tool_name = state.get("pending_tool")
+    if tool_name:
+        tool = get_tool(tool_name)
+        if tool is not None:
+            denial = check_tool_permission(state["role"], tool)
+            if denial is not None:
+                return {
+                    "decided_category": None,
+                    "permission_result": "denied",
+                    "denial_message": denial,
+                }
+
     decided = state["decided_category"]
     if decided is not None and decided not in ALL_CATEGORIES:
         # category مختلقة: مش طلب وصول، دي فشل توجيه — بنرجّعها None عشان
@@ -233,9 +272,9 @@ def check_permission(state: AgentState) -> dict:
 
 
 def select_action(state: AgentState) -> dict:
-    """يختار tool من السجل بناءً على trigger keywords — None = مسار RAG العادي."""
+    """يختار tool من السجل (أو اللي decide_category حدده deterministic) — None = RAG."""
     question = _effective_question(state)
-    tool = select_tool(question)
+    tool = get_tool(state["pending_tool"]) if state.get("pending_tool") else select_tool(question)
     if tool is None:
         return {"pending_tool": None, "pending_tool_arguments": {}}
     return {"pending_tool": tool.name, "pending_tool_arguments": tool.build_arguments(question)}

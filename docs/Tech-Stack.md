@@ -33,6 +33,7 @@
 - `POST /chat/{conversation_id}/approve` — استئناف إجراء معلّق على موافقة بشرية (HITL) بـ`{approved: bool}`؛ JSON `{message, sources}`، 404 لو مش محادثة الموظف، و409 لو مفيش pending
 - `GET /me` — هوية الموظف الحالي من الـJWT المتحقق منه و`profiles` (`user_id`, `role`, `full_name`)
 - `GET /conversations` — تاريخ محادثات الموظف الحالي
+- `GET /conversations/{conversation_id}` — الرسايل + `pending_approval` (`{tool, arguments}` أو null) + `has_pending_approval` + `last_turn_incomplete`؛ الـpending مصدره الـinterrupt الحقيقي في الـcheckpointer، والـincomplete للدور اللي آخره رسالة user ومفيش pending
 - `GET /models` — قائمة الموديلات المجانية المتاحة من OpenRouter (ديناميكي)
 - `GET /admin/documents` — قائمة كل المستندات، مع فلترة بالـcategory والبحث بالاسم
 - `POST /admin/documents` — رفع مستند جديد (Admin فقط)
@@ -119,15 +120,17 @@
 **منطق الفلو المختصر:**
 ```
 سؤال → rewrite_question (سؤال مستقل — بدون LLM call لو مفيش history)
-     → الـagent يحدد category (قرار agentic)
-     → فحص صلاحية الـrole (كود ثابت، مش قرار LLM)
+     → decide_category: طلب إجراء واضح؟ tool deterministic (بدون LLM) → check_permission
+                         غير كده؟ الـagent يحدد category (قرار agentic)
+     → فحص صلاحية الـrole والـtool (كود ثابت، مش قرار LLM)
      → select_action (كود ثابت: tool من السجل أو مسار RAG)
      → tool محتاج موافقة؟ tool_gate → interrupt() → /approve → تنفيذ + audit
      → غير كده؟ search/retrieve → إجابة
      → مش مسموح؟ رفض واضح ومباشر يوضح السبب (مش رد غامض)
 ```
 
-- **المسار العام (general):** `decide_category → (is_general) → general_response → END` — رد مباشر، **بدون** `check_permission` ولا `retrieve`؛ رد القدرات بيسرد بس `resolve_categories(role)`.
+- **طلب الإجراء deterministic:** `decide_category` بيفحص الـtool triggers + action/info cues قبل نداء الـLLM؛ الطلب الواضح زي "محتاج أعمل تذكرة IT" بيتحدد كـ`pending_tool` وبيعدي على `check_permission → select_action → tool_gate` حتى لو الـLLM كان هيرجّع `general`. سؤال المعلومات ("إزاي أفتح تذكرة؟") الـinfo cue بيغلب فيه فبيفضل في مسار الـcategory/الـgeneral. ده بيوفّر نداء category للطلبات الواضحة.
+- **المسار العام (general):** `decide_category → (is_general) → general_response → END` — رد مباشر، **بدون** `check_permission` ولا `retrieve`؛ رد القدرات بيسرد بس `resolve_categories(role)`. طلبات الإجراء الواضحة مش بتدخل المسار ده لأنها بتتحسم deterministic قبل الـLLM.
 
 **ضبط الحدود (قرارات auto — القيم مش في الـPRD، متقاسة من الداتا الحقيقية):**
 - **حد صلة الـtop-1 = 0.60** (`RETRIEVAL_RELEVANCE_THRESHOLD`): درجة أقل من كده = "مفيش نتائج" (رد جاهز، بدون LLM). القيمة متقاسة من `scripts/measure_similarity.py` (off-topic ≤0.51، on-topic ≥0.71).
@@ -136,9 +139,9 @@
 
 ### Human-in-the-loop (HITL) approvals
 
-كل أداة في `app/agent/tools.py` متعرفة كـ`ToolSpec` وبتحدد `requires_approval`. `select_action` بيختار الأداة deterministically، و`tool_gate` بيعمل `interrupt()` قبل تنفيذ أي أداة محتاجة موافقة. الأداة الحالية `create_it_ticket` mock: بتكتب التذكرة والـaudit في transaction واحدة، وبتاخد هوية الموظف من الـJWT المتحقق منه، مش من arguments.
+كل أداة في `app/agent/tools.py` متعرفة كـ`ToolSpec` وبتحدد `requires_approval` و`allowed_roles` (None = كل الأدوار). `select_action` بيختار الأداة deterministically، و`check_permission` بيفحص `allowed_roles` قبل أي طلب موافقة، و`tool_gate` بيعمل `interrupt()` قبل تنفيذ أي أداة محتاجة موافقة. الأداة الحالية `create_it_ticket` mock: بتكتب التذكرة والـaudit في transaction واحدة، وبتاخد هوية الموظف من الـJWT المتحقق منه، مش من arguments.
 
-لما الأداة تحتاج موافقة، `POST /chat` بيبعت SSE event `approval_required` ببيانات `{tool, arguments}` وبيحفظ رسالة الموظف. `POST /chat/{conversation_id}/approve` بياخد `{approved: bool}` ويستأنف بـ`Command(resume=...)`: الموافقة تنفذ الأداة، والإلغاء ماينفذش أي side effect ويرجع رسالة إلغاء؛ الرد JSON `{message, sources}` وبيتحفظ كرسالة assistant. الملكية بتترفض بـ404، ومحاولة الاستئناف من غير interrupt معلّق بـ409.
+لما الأداة تحتاج موافقة، `POST /chat` بيبعت SSE event `approval_required` ببيانات `{tool, arguments}` وبيحفظ رسالة الموظف. `POST /chat/{conversation_id}/approve` بياخد `{approved: bool}` ويستأنف بـ`Command(resume=...)`: الموافقة تنفذ الأداة، والإلغاء ماينفذش أي side effect ويرجع رسالة إلغاء؛ الرد JSON `{message, sources}` وبيتحفظ كرسالة assistant. الملكية بتترفض بـ404، ومحاولة الاستئناف من غير interrupt معلّق بـ409. `GET /conversations/{id}` بيقرا نفس الـinterrupt من الـcheckpointer (`pending_approval`/`has_pending_approval`)، ومش بيستنتج pending من شكل الرسايل؛ `last_turn_incomplete` بيتحسب للدور اللي آخره user ومفيش pending.
 
 الـcheckpointer هو `AsyncPostgresSaver` من `langgraph-checkpoint-postgres==3.2.1` على نفس `DATABASE_URL` (migration 007)، والـpool بيتفتح/يتقفل في FastAPI lifespan؛ حالة الموافقة المعلّقة بتفضل بعد restart أو انتقال الطلب بين workers.
 
