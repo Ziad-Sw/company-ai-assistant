@@ -1,7 +1,8 @@
 """
 بناء الـgraph بتاع الـagent (LangGraph) — الفلو الموثّق في PRD قسم 6 + Phase 2.
 
-    load_history
+    reset_turn_state
+      → load_history
       → rewrite_question
       → decide_category
       → check_permission ─┬─ denied ──────────────────────────────────→ END
@@ -13,6 +14,9 @@
                           └─ tool_gate ─┬─ (interrupt → approve) → END
                                         └─ (cancel) → END
 
+- reset_turn_state أول node في أي /chat جديد: بيفرّغ outcome/chunks/tool من
+  الدور اللي فات قبل load_history، فالرد والمصادر بيعتمدوا على الدور الحالي
+  بس. الاستئناف من /approve بيبدأ من tool_gate فمابيعدّيش من reset_turn_state.
 - rewrite_question قبل الـcategory routing: بيحوّل سؤال المتابع لسؤال مستقل،
   والـnodes اللي بعده بتقرا `standalone_question` بدل question — منطقها نفسه
   ما اتغيّرش.
@@ -52,6 +56,7 @@ from app.agent.nodes import (
     decide_category,
     general_response,
     load_history,
+    reset_turn_state,
     respond,
     retrieve,
     rewrite_question,
@@ -82,6 +87,7 @@ _compiled_graph: CompiledStateGraph | None = None
 def build_graph(checkpointer: AsyncPostgresSaver | None = None) -> CompiledStateGraph:
     """يبني الـgraph المشروط ويُجمّعه. checkpointer=None للفحص الهيكلي (test_self_check)."""
     graph: StateGraph = StateGraph(AgentState)
+    graph.add_node("reset_turn_state", reset_turn_state)
     graph.add_node("load_history", load_history)
     graph.add_node("rewrite_question", rewrite_question)
     graph.add_node("decide_category", decide_category)
@@ -92,7 +98,8 @@ def build_graph(checkpointer: AsyncPostgresSaver | None = None) -> CompiledState
     graph.add_node("self_check", self_check)
     graph.add_node("respond", respond)
     graph.add_node("tool_gate", tool_gate)
-    graph.add_edge(START, "load_history")
+    graph.add_edge(START, "reset_turn_state")
+    graph.add_edge("reset_turn_state", "load_history")
     graph.add_edge("load_history", "rewrite_question")
     graph.add_edge("rewrite_question", "decide_category")
     # سؤال عام (تحية/قدرات/شكر) → رد مباشر بدون صلاحية ولا retrieval؛ غير كده → الفحص المعتاد.

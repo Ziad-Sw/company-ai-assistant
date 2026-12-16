@@ -302,6 +302,34 @@
 
 ---
 
+## 2026-12-15 — عزل حالة كل turn + not-found guard + مصادر الدور الحالي
+
+**تم:**
+- إضافة `reset_turn_state` كأول node في أي `/chat` جديد (قبل `load_history`) بيمسح `history` و`standalone_question` و`decided_category` و`is_general` و`permission_result` و`denial_message` و`retrieved_chunks` و`retrieval_ok` و`answerable` وحقول الـtool/action، ويسيب حقول الإدخال (`user_id`, `role`, `question`, `conversation_id`, `model`) زي ما هي. القيم الافتراضية بقت في `new_turn_state_defaults()` في `state.py` وبتتستخدم في الـreset وفي input الـ`/chat` مع بعض. الاستئناف من `/approve` بيبدأ من `tool_gate` فمابيعدّيش من الـreset.
+- `_await_outcome` بقى بيتخطى أول `values` snapshot لأن LangGraph بيبعته قبل أي node وبيضم الـinput على الـcheckpoint القديم؛ من غير ده كان outcome قديم (مثلاً `is_general=True` أو `retrieval_ok=True`) ممكن يرجّع الدور الجديد بدري بحالة الدور اللي فات.
+- `respond` بقى بيمسك prefix الرد لو لسه ممكن يكون `NOT_FOUND_MESSAGE`؛ لو الرد النهائي طلع الـnot-found بالظبط بيعمل إعادة واحدة بس ببرومبت أشد، ولو الإعادة برضه not-found بيبعت الرسالة الحتمية مرة واحدة. الحد الأقصى محاولتين إجمالاً للرد (بدون استهلاك quota زيادة).
+- المصادر بقت بتتحسب في `chat.py` من الدور الحالي بس، وبتفضى للرد العام ولأي رد `NOT_FOUND_MESSAGE` ولأي حالة مش grounded؛ نفس القائمة بتتحفظ وبتتبعت في `done`.
+- root-cause لمشكلة payment plans: الـchunks في الداتابيز سليمة (الجدول والعناوين موجودين) والدرجات عدّت الـrelevance gate (0.71)، لكن المستند بيقول "الوحدات السكنية" ومفيهوش ذكر صريح لـvillas؛ الـprompt القديم كان بيرفض بمجرد عدم وجود إجابة حرفية، وكان فيه تعارض بين قاعدة اللغة وقاعدة رسالة not-found الثابتة. اتحدّث الـprompt يوضح إنه يجاوب أي جزء مدعوم من الـcontext (بما فيه الجداول/اللغة المختلفة)، وإن رسالة not-found هي الاستثناء الوحيد لقاعدة اللغة، مع تعليمات retry الأشد.
+- إضافة `backend/scripts/test_turn_isolation.py` يغطي الـreset، ترابط الـgraph، دور تاني على نفس الـthread، تخطي أول `values` snapshot في `_await_outcome`، not-found retry (بما فيه split tokens وempty stream)، ومصادر الردود العامة/not-found. وأضيف للسكريبتات الأوفلاين في CI.
+
+**ملفات اتعملت/اتعدلت:**
+- `backend/app/agent/state.py` — الأنواع optional للحقول اللي بتترجع None بعد الـreset
+- `backend/app/agent/nodes.py` — `reset_turn_state` + not-found guard + streaming buffer + retry prompt
+- `backend/app/agent/graph.py` — `START → reset_turn_state → load_history`
+- `backend/app/api/chat.py` — `_sources_for_answer` وربطها بالـsaving/SSE
+- `backend/app/llm/prompts.py` — قواعد grounding أوضح + تعليمات retry الأشد
+- `backend/scripts/test_turn_isolation.py` — اختبارات أوفلاين جديدة
+- `.github/workflows/ci.yml` — تشغيل `test_turn_isolation` مع اختبارات backend الأوفلاين
+- `docs/PROGRESS.md` — entry ده
+
+**ملاحظات/قرارات اتاخدت أثناء التنفيذ:**
+- مفيش تغيير في أسماء/شكل SSE ولا في عقد `/approve`، ومفيش dependency جديدة ولا migration.
+- التحقق المحلي: `py_compile` عدّى، وسكريبت `test_turn_isolation` كله عدّى محلياً مع stubs لوحدات `psycopg`/`psycopg_pool` (عشان الـimport المباشر لـ`app.agent.graph` لسه متوقف بسبب Application Control DLL block على `psycopg_binary._psycopg` / `ormsgpack`)؛ لازم يتشغّل من غير stubs في CI أو WSL كتحقق نهائي للـimport الحقيقي.
+
+**الحالة:** تم
+
+---
+
 ## Backlog — مشاكل معروفة مؤجلة
 
 - **ترتيب شاشة المستندات بعد التعطيل (`updated_at`):** تعطيل نسخة بيحدّث `updated_at` (`set_document_status` و`activate_document_version`)، فالنسخة القديمة (الآن Inactive) بتطلع فوق النسخة الحالية Active في قائمة إدارة المستندات (`ORDER BY d.updated_at DESC` في `document_store.list_documents`). ده مش جزء من ضمان النسخة الواحدة — سلوك متوارث. الحل المطلوب واحد من: عدم تحديث `updated_at` عند التعطيل، أو الترتيب بـ`created_at`/`version` بدل `updated_at`.

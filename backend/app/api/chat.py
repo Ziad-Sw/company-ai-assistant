@@ -22,7 +22,10 @@ POST /chat — سؤال الموظف → agent (LangGraph) → إجابة من O
   على الرفض بترجّع X-Conversation-Id برضه.
 - الرد الجاهز "مش لاقي ده في بيانات الشركة" بيتحفظ برضه بـsources فاضية
   (رد حقيقي بعد بحث حصل فعلاً) — سواء الفشل من الـretrieval (مفيش chunks
-  واقعة في النطاق) أو من الـself_check (فيه chunks بس مش فيها إجابة).
+  واقعة في النطاق) أو من الـself_check (فيه chunks بس مش فيها إجابة) أو من
+  الـnot-found guard بعد إعادة المحاولة.
+- المصادر المحفوظة/المبثة في done بتيجي من chunks الدور الحالي بس، وبتفضى
+  للرد العام ولأي رد equals NOT_FOUND_MESSAGE ولأي outcome مش grounded.
   والـretrieval/الـagent فشل استثناءً = مفيش أي كتابة.
 """
 
@@ -42,6 +45,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.agent.graph import get_compiled_graph
 from app.agent.nodes import EMPTY_ANSWER_MESSAGE
+from app.agent.state import new_turn_state_defaults
 from app.api.models import fetch_free_models_or_502
 from app.auth.dependencies import AuthenticatedUser, get_current_user
 from app.db.conversation_store import add_message, create_conversation, find_conversation
@@ -213,6 +217,7 @@ def _start_agent_stream(
     # conversation_id هو نفسه thread_id — عشان /approve يلاقي نفس الـcheckpoint.
     return get_compiled_graph().astream(
         {
+            **new_turn_state_defaults(),
             "user_id": user.user_id,
             "role": user.role,
             "question": body.message,
@@ -232,11 +237,18 @@ async def _await_outcome(stream: AsyncGenerator) -> dict | None:
     None = فشل داخلي.
     """
     state: dict = {}
+    initial_values_seen = False
     try:
         async for mode, chunk in stream:
             if mode != "values":
                 continue
             state = chunk
+            # LangGraph بيبعت values snapshot أول قبل أي node (بيضم الـinput على
+            # الـcheckpoint القديم). لو الدور اللي فات كان grounded/عام، الـsnapshot
+            # ده ممكن يبان كأنه outcome للدور الجديد — فبنتخطاه ونستنى الـnodes.
+            if not initial_values_seen:
+                initial_values_seen = True
+                continue
             # HITL: الـgraph وقف على interrupt — مفيش tokens جاية، والـresponse
             # بيتبعت من /approve. بنرجع فوراً قبل أي فحص تاني.
             if chunk.get("__interrupt__"):
@@ -348,9 +360,18 @@ async def _forward_answer(
         yield _sse_event("error", {"message": EMPTY_ANSWER_MESSAGE})
         return
 
-    sources = [_source_entry(chunk) for chunk in state.get("retrieved_chunks", [])]
+    sources = _sources_for_answer(state, answer)
     await run_in_threadpool(add_message, conversation_id, "assistant", answer, sources)
     yield _sse_event("done", {"sources": sources})
+
+
+def _sources_for_answer(state: dict, answer: str) -> list[dict]:
+    """المصادر بتتحدد من الدور الحالي بس، وبتفضى مع كل رد مش grounded."""
+    if state.get("is_general") or answer.strip() == NOT_FOUND_MESSAGE:
+        return []
+    if not _has_grounded_answer(state):
+        return []
+    return [_source_entry(chunk) for chunk in state.get("retrieved_chunks", [])]
 
 
 def _source_entry(chunk: RetrievedChunk) -> dict:

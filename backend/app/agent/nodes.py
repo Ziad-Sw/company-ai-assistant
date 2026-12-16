@@ -59,11 +59,11 @@ from app.agent.prompts import (
     build_general_system_prompt,
     build_query_rewrite_prompt,
 )
-from app.agent.state import AgentState
+from app.agent.state import AgentState, new_turn_state_defaults
 from app.agent.tools import cancelled_message, get_tool, is_arabic, select_tool
 from app.db.conversation_store import list_messages
 from app.llm.openrouter_client import complete_chat, stream_chat_completion
-from app.llm.prompts import build_grounded_system_prompt
+from app.llm.prompts import NOT_FOUND_MESSAGE, build_grounded_system_prompt
 from app.rag.retrieval import (
     ALL_CATEGORIES,
     PermissionDeniedError,
@@ -93,7 +93,7 @@ SELF_CHECK_TRUSTED_SCORE = 0.70
 
 MODEL_ERROR_MESSAGE = "الموديل مارجّعش رد — جرّب تاني أو اختار موديل تاني."
 EMPTY_ANSWER_MESSAGE = "الموديل رجّع رد فاضي — جرّب تاني أو اختار موديل تاني."
-# محاولات respond الإجمالية — الأولى + إعادة واحدة على الـstream الفاضي.
+# محاولات respond الإجمالية — الأولى + إعادة واحدة (stream فاضي أو not-found guard).
 _EMPTY_STREAM_MAX_ATTEMPTS = 2
 
 # أقصى طول لسؤال معاد صياغته — نص أطول من كده (أو فاضي) = fallback للسؤال الأصلي.
@@ -105,6 +105,17 @@ _REWRITE_PREFIXES = (
     "السؤال المعاد صياغته:",
     "السؤال:",
 )
+
+
+def reset_turn_state(_state: AgentState) -> dict:
+    """يفرّغ كل حقول الدور المؤقتة قبل بداية أي /chat جديد.
+
+    حقول الإدخال (user_id, role, question, conversation_id, model) وحدها بتفضل؛
+    أي outcome أو chunks أو tool من الدور اللي فات ماينفعش تسرّب للدور الجديد.
+    الاستئناف من /approve بيبدأ من tool_gate مش من START، فمابيعدّيش من هنا
+    وبيحافظ على pending_tool المعلّق.
+    """
+    return new_turn_state_defaults()
 
 
 def load_history(state: AgentState) -> dict:
@@ -311,40 +322,89 @@ async def self_check(state: AgentState) -> dict:
 
 
 async def respond(state: AgentState) -> dict:
-    """الإجابة من الـcontext المفلتر بالصلاحيات — بنفس برومبت الـgrounded RAG بدون تغيير.
+    """الإجابة من الـcontext المفلتر بالصلاحيات — مع guard حتمي لرد "مش لاقي".
 
-    فيه محاولة واحدة إضافية لو الـstream خلص من غير أي content — نفس فلسفة
-    retry الرد الفاضي في complete_chat: موديلات الـreasoning المجانية بتسحب
-    كامل ميزانية الـtokens في الـreasoning (finish_reason=length) والـcontent
-    بيرجع فاضي. الإعادة آمنة هنا لأن المحاولة الفاضية مابعتش ولا token
-    للـstream، فمافيش تكرار في النص المعروض."""
+    لو الموديل رجّع NOT_FOUND_MESSAGE بالظبط رغم إن الـchunks عدّت الـrelevance
+    gate، بنعمل إعادة واحدة ببرومبت أشد (بدون ما نبعت الـnot-found للـstream)،
+    ولو الإعادة برضه not-found بنبعت الرسالة الحتمية مرة واحدة وبدون مصادر.
+    الحد الأقصى محاولتين إجمالاً (الأولى + واحدة) عشان الـquota.
+
+    الإعادة على الـstream الفاضي لسه موجودة لنفس سببها القديم: موديلات
+    الـreasoning المجانية بتسحب ميزانية الـtokens وتسيّب الـcontent فاضي.
+    """
     writer = get_stream_writer()
-    messages = [
-        {"role": "system", "content": build_grounded_system_prompt(state["retrieved_chunks"])},
-        *state["history"],
-        {"role": "user", "content": _effective_question(state)},
-    ]
+    chunks = state["retrieved_chunks"]
+    history = state["history"]
+    question = _effective_question(state)
+    retry_with_stricter_prompt = False
+
     for attempt in range(_EMPTY_STREAM_MAX_ATTEMPTS):
-        answer_parts: list[str] = []
+        messages = [
+            {
+                "role": "system",
+                "content": build_grounded_system_prompt(chunks, retry=retry_with_stricter_prompt),
+            },
+            *history,
+            {"role": "user", "content": question},
+        ]
         try:
-            async for text in stream_chat_completion(state["model"], messages):
-                answer_parts.append(text)
-                writer({"type": "token", "text": text})
+            outcome = await _stream_grounded_answer(state["model"], messages, writer)
         except APIError as exc:
             logger.warning("OpenRouter streaming failed (model=%s): %r", state["model"], exc)
             writer({"type": "error", "message": MODEL_ERROR_MESSAGE})
             return {}
 
-        # موديلات الـreasoning المجانية ساعات بتخلص من غير ولا token في content.
-        if "".join(answer_parts).strip():
+        if outcome == "answer":
             return {}
+        if outcome == "not_found":
+            logger.info(
+                "Grounded answer returned not-found (model=%s, attempt=%d/%d)",
+                state["model"], attempt + 1, _EMPTY_STREAM_MAX_ATTEMPTS,
+            )
+            retry_with_stricter_prompt = True
+            if attempt + 1 < _EMPTY_STREAM_MAX_ATTEMPTS:
+                continue
+            writer({"type": "token", "text": NOT_FOUND_MESSAGE})
+            return {}
+
         logger.warning(
             "Empty answer stream (model=%s, attempt=%d/%d)",
             state["model"], attempt + 1, _EMPTY_STREAM_MAX_ATTEMPTS,
         )
+        retry_with_stricter_prompt = False
 
     writer({"type": "error", "message": EMPTY_ANSWER_MESSAGE})
     return {}
+
+
+async def _stream_grounded_answer(model: str, messages: list[dict], writer) -> Literal["answer", "empty", "not_found"]:
+    """يبثّ tokens مع تأخير الجزء اللي لسه ممكن يكون NOT_FOUND_MESSAGE.
+
+    لو الرد بدأ بنفس بادئة رسالة not-found بنستنى لحد ما يختلف أو يخلص؛ كده
+    مانبعتش not-found للمستخدم قبل ما نعرف هل محتاج retry. أول ما يختلف
+    النص بنبعت الـbuffer كله ونكمّل streaming عادي.
+    """
+    buffered_parts: list[str] = []
+    flushed = False
+    async for text in stream_chat_completion(model, messages):
+        if flushed:
+            writer({"type": "token", "text": text})
+            continue
+        buffered_parts.append(text)
+        if NOT_FOUND_MESSAGE.startswith("".join(buffered_parts).strip()):
+            continue
+        writer({"type": "token", "text": "".join(buffered_parts)})
+        flushed = True
+
+    if flushed:
+        return "answer"
+    answer = "".join(buffered_parts)
+    if not answer.strip():
+        return "empty"
+    if answer.strip() == NOT_FOUND_MESSAGE:
+        return "not_found"
+    writer({"type": "token", "text": answer})
+    return "answer"
 
 
 # كلمات اكتشاف سؤال القدرات (meta) — عربي/إنجليزي. الـmatch على النص كله بـlower().
@@ -461,6 +521,7 @@ __all__ = [
     "general_response",
     "load_history",
     "needs_self_check",
+    "reset_turn_state",
     "parse_answerable",
     "parse_category_decision",
     "parse_decided_category",

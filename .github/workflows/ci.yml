@@ -33,6 +33,7 @@ jobs:
           python -m scripts.test_eval_metrics
           python -m scripts.test_employee_names
           python -m scripts.test_self_check
+          python -m scripts.test_turn_isolation
 
   frontend:
     name: Frontend Lint & Build

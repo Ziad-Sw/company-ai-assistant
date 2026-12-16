@@ -9,13 +9,34 @@ LangGraph بيدمج الـupdates على نفس المفاتيح، فمفيش �
 conversation_id, model) بتتحدد مرة واحدة في /chat ومحدش بيعدّلها.
 
 كل قرار بيتاخد في node بيتكتب في الـstate كـقيمة منطقية/مُعرّف — الـrouting
-بيقرا الحقول دي بس، مش نص مولّد من الموديل.
+بيقرا الحقول دي بس، مش نص مولّد من الموديل. الحقول المؤقتة لكل دور بتتصفّر في
+reset_turn_state أول أي /chat جديد قبل load_history.
 """
 
 from typing import TypedDict
 from uuid import UUID
 
 from app.rag.retrieval import RetrievedChunk
+
+
+def new_turn_state_defaults() -> dict:
+    """القيم الابتدائية لحقول الدور المؤقتة — مصدر واحد للـreset ولـinput /chat."""
+    return {
+        "history": [],
+        "standalone_question": None,
+        "decided_category": None,
+        "is_general": False,
+        "permission_result": None,
+        "denial_message": None,
+        "retrieved_chunks": [],
+        "retrieval_ok": False,
+        "answerable": False,
+        "pending_tool": None,
+        "pending_tool_arguments": {},
+        "action_result": None,
+        "action_message": None,
+        "action_data": {},
+    }
 
 
 class AgentState(TypedDict, total=False):
@@ -31,7 +52,7 @@ class AgentState(TypedDict, total=False):
 
     # rewrite_question — السؤال بعد ما يتحوّل لصيغة مستقلة (أو نفسه لو مستقل أصلاً).
     # كل الـnodes اللي بعد كده بتقرا دي بدل question، عشان الـreference يتحل مرة واحدة.
-    standalone_question: str
+    standalone_question: str | None
 
     # decide_category — None = سؤال عام/ملوش category واضحة (بحث في كل scope الـrole)
     decided_category: str | None
@@ -40,7 +61,7 @@ class AgentState(TypedDict, total=False):
     is_general: bool
 
     # check_permission
-    permission_result: str  # "allowed" | "denied"
+    permission_result: str | None  # "allowed" | "denied"
     denial_message: str | None
 
     # retrieve
