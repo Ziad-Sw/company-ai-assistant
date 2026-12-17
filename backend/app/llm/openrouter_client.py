@@ -68,7 +68,7 @@ async def list_free_models(force_refresh: bool = False) -> list[dict]:
     يرجّع الموديلات المؤهّلة من OpenRouter: [{"id", "name", "context_length"}].
 
     المؤهّل = مجاني **فعلاً** (كل أسعاره صفر ومفيش overrides)، نصّي الإدخال
-    والإخراج، بيدعم tools، وcontext كافي لأسوأ prompt. القائمة مرتبة ترتيب
+    والإخراج، وcontext كافي لأسوأ prompt. القائمة مرتبة ترتيب
     ثابت: الأكبر context الأول ثم الـid — عشان أول موديل (الافتراضي في الواجهة)
     مايتغيّرش مع ترتيب OpenRouter.
 
@@ -150,7 +150,6 @@ def _is_eligible_model(model: dict) -> bool:
     model_id = model.get("id")
     name = model.get("name")
     context_length = model.get("context_length")
-    supported_parameters = model.get("supported_parameters")
     return (
         isinstance(model_id, str)
         and bool(model_id.strip())
@@ -161,8 +160,6 @@ def _is_eligible_model(model: dict) -> bool:
         and context_length >= _MIN_MODEL_CONTEXT_LENGTH
         and _is_free(model.get("pricing"))
         and _is_text_chat(model.get("architecture"))
-        and isinstance(supported_parameters, list)
-        and "tools" in supported_parameters
     )
 
 

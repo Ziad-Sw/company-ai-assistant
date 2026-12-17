@@ -16,6 +16,21 @@ export function validateConversationTitle(raw: string): TitleValidation {
   return { ok: true, title };
 }
 
+export type RenameError =
+  | "empty"
+  | "tooLong"
+  | "validation"
+  | "notFound"
+  | "network"
+  | "failed";
+
+export function classifyRenameError(status: number | null): RenameError {
+  if (status === null) return "network";
+  if (status === 404) return "notFound";
+  if (status === 422) return "validation";
+  return "failed";
+}
+
 export type ConversationGroups = {
   pinned: ConversationSummary[];
   regular: ConversationSummary[];

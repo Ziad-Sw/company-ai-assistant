@@ -55,8 +55,8 @@ DATASET_PATH = BACKEND / "eval" / "golden_dataset.json"
 REFERENCES_PATH = BACKEND / "eval" / "ragas_references.json"
 
 # القاضي عبر Gemini (free tier منفصل، لا يُحسب من حد OpenRouter) لتوفير الحصة.
-# موديل التوليد بيتختار من نفس فلتر المنتج (مجاني فعلاً + tools + نص + context
-# كافي) وبيستخدم نفس fallback/quarantine بتاع الـruntime — مش اسم ثابت ممكن
+# موديل التوليد بيتختار من نفس فلتر المنتج (مجاني فعلاً + نص + context كافي)
+# وبيستخدم نفس fallback/quarantine بتاع الـruntime — مش اسم ثابت ممكن
 # يختفي من قائمة الموديلات المجانية.
 JUDGE_MODEL = "gemini-3.8-flash"
 

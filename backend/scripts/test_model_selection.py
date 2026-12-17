@@ -6,8 +6,8 @@
 
 مفيش شبكة ولا DB ولا quota: رد /models الخام fixture، والـOpenRouter client
 متعمول patch. بيغطي:
-  - الفلترة الصارمة: مجاني فعلاً بكل الأسعار، مفيش overrides، tools، نص بس،
-    وcontext كافي.
+  - الفلترة الصارمة: مجاني فعلاً بكل الأسعار، مفيش overrides، نص بس،
+    وcontext كافي — من غير شرط دعم tools.
   - الترتيب الثابت (الأكبر context ثم id) والافتراضي.
   - cache: TTL، stale bounded fallback، وforce refresh.
   - quarantine المؤقت واختيار الموديلات والـfallback.
@@ -99,15 +99,19 @@ def check_filtering() -> None:
         _model("tiered", pricing=_pricing(overrides=[{"min_prompt_tokens": 1000, "prompt": "0.1"}])),
         _model("audio-out", outputs=["audio"]),
         _model("no-text-input", inputs=["image"], outputs=["text"]),
-        _model("no-tools", supported_parameters=["temperature"]),
+        _model("without-tools", supported_parameters=["temperature"]),
         _model("too-small", context_length=32_768),
         _model("bad-price", pricing=_pricing(request="free")),
         {"id": "missing-name", "context_length": 100_000},
         "not-a-model",
     ]
+    raw.append({key: value for key, value in _model("missing-parameters", context_length=120_000).items() if key != "supported_parameters"})
     models = openrouter_client.filter_free_models(raw)
     ids = [model["id"] for model in models]
-    check(ids == ["large", "duplicate", "medium", "small"], f"filtered/sorted ids = {ids!r}")
+    check(
+        ids == ["large", "duplicate", "medium", "missing-parameters", "small", "without-tools"],
+        f"filtered/sorted ids = {ids!r}",
+    )
     check(models[1]["context_length"] == 200_000, "duplicate id kept the wrong entry")
     check(openrouter_client.choose_default_model(models) == "large", "default is not the largest context")
 
@@ -121,7 +125,7 @@ def check_filtering() -> None:
         openrouter_client._MIN_MODEL_CONTEXT_LENGTH >= worst_case_tokens,
         f"minimum context {openrouter_client._MIN_MODEL_CONTEXT_LENGTH} < worst case {worst_case_tokens}",
     )
-    print("[PASS] strict capability filtering, deterministic order, context bound")
+    print("[PASS] strict eligibility filtering without tools requirement, deterministic order, context bound")
 
 
 def check_cache() -> None:
@@ -410,7 +414,7 @@ def check_chat_validation() -> None:
     finally:
         chat.fetch_free_models_or_502 = original_fetch  # type: ignore[assignment]
         _reset_state()
-    print("[PASS] /chat validates against the capability-filtered list")
+    print("[PASS] /chat validates against the filtered model list")
 
 
 def main() -> int:

@@ -6,7 +6,7 @@ This diagram reflects the implemented request, auth, LangGraph agent, retrieval,
 flowchart TD
     User["Employee Browser (Next.js App Router, next-intl, Zustand)"]
     SupaAuth["Supabase Auth (Email/Password -> JWT)"]
-    API["FastAPI Backend (Render / Uvicorn)"]
+    API["FastAPI Backend (Railway / Uvicorn)"]
     JWT["JWT Verification (JWKS cache -> HS256 fallback) + profiles.role"]
 
     User -- "1. Sign in" --> SupaAuth
@@ -64,7 +64,7 @@ flowchart TD
 
 ## Key Architectural Guarantees
 
-- **Dual-layer Authorization:** `check_permission` enforces role-to-category and tool `allowed_roles` rules deterministically in Python before any retrieval or tool execution, backed by Postgres Row Level Security (RLS).
+- **Authorization:** `check_permission` enforces role-to-category and tool `allowed_roles` rules deterministically in Python before any retrieval or tool execution. Postgres Row Level Security (RLS) is a secondary layer for direct PostgREST/anon-key access; the backend connects as `postgres` and bypasses RLS.
 - **Single Active Document Version:** Enforced by both a partial unique index (`documents(doc_id) WHERE status = 'active'`) and a shared transactional `activate_document_version` helper.
 - **Persistent HITL Interrupts:** `AsyncPostgresSaver` stores graph state and pending interrupts in Postgres, allowing `POST /chat/{conversation_id}/approve` to resume across worker restarts. `GET /conversations/{id}` reads the same checkpoint state to expose `pending_approval`, `has_pending_approval`, and `last_turn_incomplete`.
 - **Conversation Management:** `GET /conversations` orders pinned conversations first (`pinned_at DESC NULLS LAST`, then `created_at DESC`). `PATCH` and `DELETE` are owner-scoped; hard delete removes the conversation, cascaded messages, and all checkpointer rows for `thread_id = conversation_id` in one transaction, serialized with in-process approval locks.

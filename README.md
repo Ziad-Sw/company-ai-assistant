@@ -12,7 +12,7 @@ Employees waste time searching across scattered documents (payment plans, proper
 ## What This System Demonstrates
 
 - **Agentic Routing (LangGraph):** Standalone query rewriting, LLM-based category routing (`property_listings`, `payment_policies`, `company_info_support`, or `general`), deterministic action selection, and gray-zone `self_check` gating.
-- **Permission-Aware Retrieval:** Deterministic role checks (`sales`, `hr`, `admin`) inside the LangGraph flow **plus** Postgres Row Level Security (RLS) so unauthorized categories are never retrieved.
+- **Permission-Aware Retrieval:** Deterministic role checks (`sales`, `hr`, `admin`) inside the LangGraph flow; Postgres Row Level Security (RLS) is a secondary layer for direct PostgREST/anon-key access (the backend connects as `postgres` and bypasses RLS).
 - **Production-Shaped RAG:** Heading-aware chunking, `gemini-embedding-001` multilingual embeddings, `pgvector` similarity search with a relevance threshold (`0.60`), and a DB-enforced single-active-version guarantee per document.
 - **Human-in-the-Loop (HITL) Approvals:** Tools marked `requires_approval` (such as `create_it_ticket`) trigger a LangGraph `interrupt()` backed by `AsyncPostgresSaver`, emitting an `approval_required` SSE event and resuming via `POST /chat/{conversation_id}/approve`.
 - **Conversation Management:** Owner-scoped rename, pin/unpin, pinned-first history ordering, and atomic hard delete that also cleans up messages and LangGraph checkpoint state.
@@ -51,6 +51,12 @@ Apply any pending database migrations (idempotent; records already-applied migra
 python -m scripts.apply_migrations
 ```
 
+Reset the documented demo accounts' conversations to a clean state (dry run by default; add `--confirm` to actually delete; run from `backend/`):
+```bash
+python -m scripts.reset_demo_conversations
+python -m scripts.reset_demo_conversations --confirm
+```
+
 Start the API server:
 - **Windows:** `python run.py` (enforces `SelectorEventLoop` required by `psycopg` async checkpointer)
 - **Linux / macOS:** `uvicorn app.main:app --reload`
@@ -64,7 +70,7 @@ cp .env.local.example .env.local
 npm run dev
 ```
 
-Open `http://localhost:3000`. Seeded demo accounts (Sales, HR, Admin) are documented in [docs/demo-accounts.md](docs/demo-accounts.md).
+Open `http://localhost:3000`. The login page offers the Sales demo account only (with auto-fill); the other demo accounts are documented in [docs/demo-accounts.md](docs/demo-accounts.md).
 
 ## Documentation
 

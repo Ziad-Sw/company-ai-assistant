@@ -10,12 +10,12 @@ import { ApiError } from "@/lib/api/client";
 
 import {
   CONVERSATION_TITLE_MAX_CHARS,
+  classifyRenameError,
   validateConversationTitle,
 } from "../lib/conversationList";
 
 import type { ConversationSummary } from "../api/conversations";
-
-type RenameError = "empty" | "tooLong" | "failed" | "notFound";
+import type { RenameError } from "../lib/conversationList";
 
 export function RenameConversationModal({
   conversation,
@@ -54,7 +54,7 @@ export function RenameConversationModal({
       await onRename(conversation.id, validation.title);
     } catch (cause) {
       setSaving(false);
-      setError(cause instanceof ApiError && cause.status === 404 ? "notFound" : "failed");
+      setError(classifyRenameError(cause instanceof ApiError ? cause.status : null));
       inputRef.current?.focus();
     }
   }
@@ -94,7 +94,11 @@ export function RenameConversationModal({
                   ? t("errors.tooLong", { max: CONVERSATION_TITLE_MAX_CHARS })
                   : error === "notFound"
                     ? t("errors.notFound")
-                    : t("errors.failed")}
+                    : error === "validation"
+                      ? t("errors.validation")
+                      : error === "network"
+                        ? t("errors.network")
+                        : t("errors.failed")}
             </p>
           ) : null}
         </div>

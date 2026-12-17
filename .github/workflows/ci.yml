@@ -38,6 +38,7 @@ jobs:
           python -m scripts.test_model_selection
           python -m scripts.test_conversation_management
           python -m scripts.test_chat_contract
+          python -m scripts.test_reset_demo_conversations
 
   frontend:
     name: Frontend Lint & Build

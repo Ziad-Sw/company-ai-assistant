@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   CONVERSATION_TITLE_MAX_CHARS,
   applyPinChange,
+  classifyRenameError,
   deletionEffect,
   groupConversations,
   mergeConversation,
@@ -167,4 +168,12 @@ test("validateConversationTitle counts code points like the backend, not UTF-16 
     ok: false,
     error: "tooLong",
   });
+});
+
+test("classifyRenameError maps network, validation, not-found, and server failures distinctly", () => {
+  assert.equal(classifyRenameError(null), "network");
+  assert.equal(classifyRenameError(404), "notFound");
+  assert.equal(classifyRenameError(422), "validation");
+  assert.equal(classifyRenameError(500), "failed");
+  assert.equal(classifyRenameError(403), "failed");
 });

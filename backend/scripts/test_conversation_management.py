@@ -13,17 +13,24 @@
 """
 
 import asyncio
+import os
 import sys
 from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.api import chat, conversations
-from app.auth.dependencies import AuthenticatedUser
+from app.auth.dependencies import AuthenticatedUser, get_current_user
 from app.db import conversation_store
 from app.db.conversation_store import ConversationSummary
+
+os.environ.setdefault("OPENROUTER_API_KEY", "test-key")
+os.environ["CORS_ORIGINS"] = "https://frontend.example"
+
+from app.main import app as fastapi_app
 
 failures = 0
 USER_ID = uuid4()
@@ -193,9 +200,14 @@ def check_update_store_preserves_unset_fields() -> None:
         conversation_store.get_session_factory = old_factory
     check(updated is not None and updated.pinned is True, f"update result = {updated!r}")
     sql, params = session.calls[0]
+    normalized_sql = " ".join(sql.split())
     check(
-        "WHEN :pinned IS NULL THEN pinned_at" in " ".join(sql.split()),
+        "WHEN CAST(:pinned AS boolean) IS NULL THEN pinned_at" in normalized_sql,
         f"update must preserve pinned_at when pinned omitted: {sql!r}",
+    )
+    check(
+        normalized_sql.count("CAST(:pinned AS boolean)") == 2,
+        f"update must type the nullable pinned parameter for psycopg: {sql!r}",
     )
     check(
         params["update_title"] is True and params["pinned"] is None,
@@ -238,6 +250,85 @@ def check_delete_endpoint() -> None:
         conversations.delete_conversation = old_delete
         conversations.run_in_threadpool = old_run
     print("[PASS] DELETE endpoint scopes deletion to the authenticated owner")
+
+
+def check_patch_delete_cors_preflight() -> None:
+    origin = "https://frontend.example"
+    client = TestClient(fastapi_app)
+    for method in ("PATCH", "DELETE"):
+        response = client.options(
+            f"/conversations/{uuid4()}",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": method,
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        allowed_methods = {
+            item.strip()
+            for item in response.headers.get("access-control-allow-methods", "").split(",")
+        }
+        check(response.status_code == 200, f"{method} preflight status = {response.status_code}")
+        check(
+            response.headers.get("access-control-allow-origin") == origin,
+            f"{method} preflight origin = {response.headers.get('access-control-allow-origin')!r}",
+        )
+        check(method in allowed_methods, f"{method} missing from CORS allow_methods: {allowed_methods!r}")
+    print("[PASS] CORS preflight allows PATCH and DELETE for the configured frontend origin")
+
+
+def check_rename_request_response_shape() -> None:
+    conversation_id = uuid4()
+    created = datetime.now(timezone.utc)
+    expected = ConversationSummary(
+        id=conversation_id, title="Q4 plans", created_at=created, pinned=False
+    )
+    calls: list[tuple] = []
+
+    def fake_update(cid, uid, *, title=None, pinned=None):
+        calls.append((cid, uid, title, pinned))
+        return expected
+
+    old_update = conversations.update_conversation
+    conversations.update_conversation = fake_update  # type: ignore[assignment]
+    fastapi_app.dependency_overrides[get_current_user] = lambda: USER
+    try:
+        client = TestClient(fastapi_app)
+        response = client.patch(
+            f"/conversations/{conversation_id}",
+            json={"title": "  Q4 plans  "},
+            headers={"Origin": "https://frontend.example", "Authorization": "Bearer test"},
+        )
+        check(response.status_code == 200, f"rename status = {response.status_code}")
+        check(
+            response.json()
+            == {
+                "id": str(conversation_id),
+                "title": "Q4 plans",
+                "created_at": created.isoformat().replace("+00:00", "Z"),
+                "pinned": False,
+            },
+            f"rename response shape = {response.json()!r}",
+        )
+        check(
+            calls == [(conversation_id, USER_ID, "Q4 plans", None)],
+            f"rename store call = {calls!r}",
+        )
+        check(
+            response.headers.get("access-control-allow-origin") == "https://frontend.example",
+            "rename response is missing the CORS origin header",
+        )
+
+        invalid = client.patch(
+            f"/conversations/{conversation_id}",
+            json={"title": "   "},
+            headers={"Authorization": "Bearer test"},
+        )
+        check(invalid.status_code == 422, f"blank rename status = {invalid.status_code}")
+    finally:
+        fastapi_app.dependency_overrides.pop(get_current_user, None)
+        conversations.update_conversation = old_update
+    print("[PASS] rename PATCH accepts the frontend title body and returns ConversationSummary")
 
 
 def check_delete_store_single_transaction() -> None:
@@ -320,6 +411,8 @@ def main() -> int:
     check_summary_compat_default()
     check_update_validation_and_patch_endpoint()
     check_update_store_preserves_unset_fields()
+    check_patch_delete_cors_preflight()
+    check_rename_request_response_shape()
     check_delete_endpoint()
     check_delete_store_single_transaction()
     check_later_turn_does_not_overwrite_title()

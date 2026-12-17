@@ -1,6 +1,6 @@
 # Progress — Completed Features — Company AI Assistant
 
-> ملخص الميزات المكتملة فقط، بدون سجل زمني أو ملاحظات تنفيذ. آخر تحديث: 2026-12-16.
+> ملخص الميزات المكتملة فقط، بدون سجل زمني أو ملاحظات تنفيذ. آخر تحديث: 2026-12-17.
 
 ---
 
@@ -25,7 +25,7 @@
 - **`POST /chat` (SSE):** أحداث `token` / `done` / `denied` / `error` / `approval_required`، حفظ الرسائل والمصادر، و`X-Conversation-Id` في الـheader.
 - **`POST /chat/{conversation_id}/approve`:** استئناف graph معلّق على موافقة بشرية (`Command(resume=...)`) — JSON `{message, sources}`، 404 لو المحادثة مش بتاعة الموظف، و409 لو مفيش pending interrupt.
 - **`GET /conversations` و`/{id}`:** المحادثات والرسايل بالترتيب، بفحص ownership (404 موحد). تفاصيل المحادثة بقت ترجّع كمان `pending_approval` (`{tool, arguments}` أو null) و`has_pending_approval` من الـcheckpointer الحقيقي، و`last_turn_incomplete` للدور اللي آخره رسالة user ومفيش pending.
-- **`GET /models`:** الموديلات المجانية النصية فقط، مع cache 5 دقائق.
+- **`GET /models`:** الموديلات المؤهلة (مجاني فعلاً بكل الأسعار + نصّي + context كافي)، بترتيب ثابت وcache 5 دقائق مع stale bounded وfallback/quarantine وقت التشغيل.
 - **إدارة المستندات (9 endpoints):** list/search/filter، get، upload، patch category/status، replace، reprocess، delete، versions، audit — مع `audit_logs`، منع التعديل أثناء processing، حد 20MB، ومنع النسخ المكررة.
 - **إدارة الموظفين (6 endpoints):** قائمة الموظفين مع إيميلاتهم من `auth.users` وفلترة role/بحث نصي، إضافة موظف بإيميل مولّد تلقائياً من الاسم الإنجليزي (ولاحقة رقمية عند التكرار) وباسورد مؤقت ترجع مرة واحدة، تعديل الاسم/role (الإيميل مش بيتغيّر)، reset password، حذف نهائي، وسجل عمليات لكل موظف (`GET /{id}/audit` — شغال حتى بعد حذفه) — مع `audit_logs` (add/edit_employee/reset_password/delete_employee)، رفض الأسماء غير الإنجليزية (400)، وcompensating delete.
 - **توليد إيميل الموظف آمن:** النقط المتكررة/الطرفية الناتجة من المسافات والترقيم بتتنضّف (`Ahmed . Ali` → `ahmed.ali`)، والاسم اللي مالوش local-part أو أطول من 64 حرف بيترفض 400 برسالة محددة — قبل كده كان بيوصل لـSupabase كإيميل غير صالح فيرجع 502 مضلل. وكتابة `add_employee` بقت atomic مع إنشاء صف الـ`profile` في transaction واحدة.
@@ -66,7 +66,7 @@
 ## البيانات والبنية
 
 - **Seed idempotent للحسابات التجريبية:** admin/sales/hr في `auth.users` + `profiles`.
-- **Migrations:** 001 (`messages.sources`)، 002 (RLS)، 003 (`audit_logs` + حالات المستندات + bucket خاص 20MB + policies)، 004 (`audit_logs.actor_id`/`documents.uploaded_by` → `ON DELETE SET NULL` + عمليات الموظفين في `audit_logs.action`)، **005 (ضمان نسخة Active واحدة: إصلاح المكرر + partial unique index) — اتنفّذ على Supabase**، **006 (`it_tickets` + توسيع CHECKs بتاع `audit_logs` + RLS) — اتنفّذ على Supabase (2026-11-25)**، **007 (checkpointer tables بتاع LangGraph: `checkpoints`/`checkpoint_blobs`/`checkpoint_writes` + RLS) — اتنفّذ على Supabase (2026-11-25)**، **008 (`conversations.pinned_at` + index ترتيب القائمة) — لسه ما اتنفّذش على Supabase.**
+- **Migrations:** 001 (`messages.sources`)، 002 (RLS)، 003 (`audit_logs` + حالات المستندات + bucket خاص 20MB + policies)، 004 (`audit_logs.actor_id`/`documents.uploaded_by` → `ON DELETE SET NULL` + عمليات الموظفين في `audit_logs.action`)، **005 (ضمان نسخة Active واحدة: إصلاح المكرر + partial unique index) — اتنفّذ على Supabase**، **006 (`it_tickets` + توسيع CHECKs بتاع `audit_logs` + RLS) — اتنفّذ على Supabase (2026-11-25)**، **007 (checkpointer tables بتاع LangGraph: `checkpoints`/`checkpoint_blobs`/`checkpoint_writes` + RLS) — اتنفّذ على Supabase (2026-11-25)**، **008 (`conversations.pinned_at` + index ترتيب القائمة) — اتنفّذت على Supabase.**
 - **اعتماديات مثبتة:** إصدارات pypdf/python-docx/pdf/docx/frontmatter/splitters وreact-markdown/remark-gfm مسجلة في ملفات المتطلبات.
 
 ---
@@ -559,6 +559,86 @@
 - اختبارات `test_chat_contract` + CI backend الأوفلاين + `test_general_query`/`test_query_rewrite` عدّوا، و`ruff --select E9,F63,F7,F82` عدّى. Frontend: `npm test` (25/25)، `npx tsc --noEmit`، `npm run lint`، و`npm run build` عدّوا. `test_agent_routing` timeout (مش من ضمن CI) ومش متحقق منه هنا.
 
 **الحالة:** التنفيذ والفحوصات الثابتة تمت؛ اختبار المتصفح اليدوي/E2E لتنبيه الـfallback ورسالة rate limit لسه مطلوب.
+
+---
+
+## 2026-12-17 — Demo readiness: reset script + doc accuracy + model-list verification
+
+**تم:**
+- إضافة `backend/scripts/reset_demo_conversations.py`: dry run افتراضي بيطبع عدد المحادثات لكل حساب demo، و`--confirm` مطلوب للحذف الفعلي؛ بيطابق إيميلات `docs/demo-accounts.md` فقط، وبيعيد استخدام `conversation_store.delete_conversation` (المحادثة + الرسايل + checkpointer في transaction)، ومش بيلمس أي مستخدم/مستند/موظف تاني ومش بيطبع secrets.
+- اختبار أوفلاين `backend/scripts/test_reset_demo_conversations.py` (مطابقة الإيميلات الموثقة فقط، dry run بدون حذف، إلزام `--confirm`، والحذف scoped للمالك) + إضافته لـCI.
+- dry run فقط (من غير حذف): admin = 6، sales = 30، hr = 3 محادثات.
+- تصحيح التوثيق: Admin password في `docs/demo-accounts.md` اتعلّم إنه غير مطابق للحساب الحالي (عند المالك) مع إبقاء Sales/HR؛ README/Tech-Stack/Architecture اتوضّح فيهم إن RLS طبقة ثانوية والـbackend بيتصل بـ`postgres` فيتخطاها؛ Architecture اتحدّث Render → Railway؛ ملخص migrations في PROGRESS اتحدّث إن 008 اتنفّذت؛ README اتضاف فيه سطر تسجيل الدخول (Sales فقط) واستخدام سكريبت الـreset، ومسار/أمر الـmigrations اتأكد إنهم مطابقين للكود.
+- مراجعة read-only لفلترة الموديلات: الفلترة الصارمة، حد الـcontext 65,536، الترتيب/الافتراضي الحتمي، fallback/حد 3 محاولات، quarantine دقيقتين، cache/stale، أقصى عدد LLM calls، وربط الـeval بنفس القائمة — كلها متحققة من الكود (التقرير التفصيلي برّه الـlog).
+- فحص read-only واحد على `https://openrouter.ai/api/v1/models`: إجمالي 473 موديل، المؤهل 14 موديل (أصغر context 100,000 وأكبر 1,048,576)، والافتراضي الأول `z-ai/glm-5.3:free`.
+
+**ملفات اتعملت/اتعدلت:**
+- `backend/scripts/reset_demo_conversations.py` (جديد) — reset لمحادثات الديمو (dry run + `--confirm`)
+- `backend/scripts/test_reset_demo_conversations.py` (جديد) — اختبارات أوفلاين للاختيار والـdry run والـconfirm
+- `.github/workflows/ci.yml` — تشغيل اختبار الـreset مع اختبارات backend الأوفلاين
+- `README.md` — تصحيح RLS + سطر Sales-only login + استخدام reset script (مسار/أمر migrations متأكدين)
+- `docs/demo-accounts.md` — Admin password مش مطابق للحساب الحالي (الباسورد مع المالك)
+- `docs/Tech-Stack.md` — تصحيح وصف RLS/الصلاحيات
+- `docs/Architecture.md` — Render → Railway + تصحيح وصف RLS
+- `docs/PROGRESS.md` — تحديث ملخص 008 + entry ده
+
+**ملاحظات/قرارات اتاخدت أثناء التنفيذ:**
+- مفيش تغيير في أي password ولا كتابة أي باسورد حقيقي في docs/output، ومفيش schema/migration ولا تغيير في login/frontend/chat/agent/conversation behavior، ومفيش commit.
+- الـreset بيعيد استخدام `delete_conversation` كما هو، فكل محادثة بتتحذف في transaction مستقلة تضم المحادثة والرسايل والـcheckpointer؛ مفيش transaction واحدة على مستوى كل الحسابات.
+- لم يتم تشغيل وضع الحذف الفعلي (`--confirm`)؛ الـdry run فقط هو اللي اتنفّذ.
+
+**الحالة:** التنفيذ واختبارات الأوفلاين تمت؛ الحذف الفعلي متبقٍ على المالك
+
+---
+
+## 2026-12-17 — Bug fix: conversation rename failed with 500 (nullable pinned SQL parameter)
+
+**السبب الجذري:**
+- إعادة التسمية بتبعت `PATCH /conversations/{id}` بـ`{title}` فقط، فالـbackend بيمرّر `pinned=None` إلى `update_conversation` (`app/api/conversations.py:93-98`).
+- الـSQL في `app/db/conversation_store.py:81` كان بيستخدم `WHEN :pinned IS NULL` من غير type cast. مع psycopg، القيمة `None` بتتبعت من غير OID، فـPostgres بيرمي `psycopg.errors.AmbiguousParameter: could not determine data type of parameter $3` → 500 لكل rename. الـpin بيبعت bool فيشتغل، والـdelete مش بيستخدم الـSQL ده (اتأكدنا منهم read-only/compile-only).
+- CORS والـroute والـrequest schema كانوا سليمين: `main.py:66` فيها `PATCH`/`DELETE`، والـpreflight رجع 200، والـpath `/conversations/{id}` مطابق للـfrontend. المشكلة الحقيقية كانت `CAST` الناقص للـparameter.
+
+**الإصلاح:**
+- `CAST(:pinned AS boolean)` في استخدامي `:pinned` جوه `update_conversation` عشان psycopg/Postgres يحددوا النوع حتى مع `None`.
+- الـfrontend modal بقى يفرّق بين validation (422) وnetwork failure (فشل fetch) وnot found (404) وserver error بدل ما يحوّل كل حاجة لرسالة "check your connection"، مع نصوص EN/AR جديدة في `messages/en.json` و`messages/ar.json`.
+
+**ملفات اتعدلت:**
+- `backend/app/db/conversation_store.py` — type cast للـ`:pinned`
+- `backend/scripts/test_conversation_management.py` — assertion على الـCAST + CORS preflight لـPATCH/DELETE + request/response shape للـrename
+- `frontend/features/conversations/lib/conversationList.ts` و`components/RenameConversationModal.tsx` — تصنيف أخطاء الـrename
+- `frontend/messages/en.json` و`frontend/messages/ar.json` — رسائل الأخطاء حسب الحالة
+- `frontend/scripts/conversationManagement.test.mjs` — اختبار تصنيف الأخطاء
+- `docs/PROGRESS.md` — الـentry ده
+
+**الاختبارات:**
+- `python -m scripts.test_conversation_management` عدّى (9 checks)، بما فيها preflight لـPATCH/DELETE وrequest/response shape للـrename.
+- فحص SQL مباشر على الـDB الحقيقية بـ`update_conversation` بقيم random non-matching: `title` و`pinned=True/False` و`title+pinned` كلهم عدّوا من غير `AmbiguousParameter`.
+- `npm test` عدّى (26 tests، منهم اختبار تصنيف أخطاء الـrename الجديد)، و`npm run lint` / `npx tsc --noEmit` / `npm run build` عدّوا.
+- `ruff check --select E9,F63,F7,F82 app scripts` عدّى. (الـ`--confirm` reset script لم يتشغل.)
+
+**ملاحظة نشر:** الـbackend المحلي لازم يتعمل له restart، والـRailway لازم يتعمل له redeploy عشان تعديل الـSQL يشتغل. الـfrontend على Vercel لازم يتعمل له redeploy برضه عشان رسائل الخطأ الجديدة تظهر.
+
+**الحالة:** الإصلاح والاختبارات الأوفلاين تمت؛ مفيش commit.
+
+---
+
+## 2026-12-17 — Model filter: remove tools requirement after LLM-call audit
+
+**تم:**
+- **Audit نداءات الـLLM:** كل نداءات OpenRouter (`rewrite_question`/`decide_category`/`self_check`/`respond`/`general_response`) بتمر عبر `complete_chat`/`stream_chat_completion` وتبعت `model` + `messages` + (`stream`/`max_tokens`) نص عادي فقط — مفيش `tools`/`tool_choice`/`response_format`/function calling. اختيار الأدوات وتنفيذها deterministic في `select_tool`/`tool_gate`، و`LangChain create_agent` مش مستخدم. RAGAS judge بيستخدم Gemini خارج OpenRouter بـInstructor JSON structured output (مش tools)، والـembeddings بـGemini `embed_content`، و`evaluate_retrieval.py` من غير LLM، و`diagnose_empty_responses.py` POST خام بدون tools.
+- **إزالة شرط tools فقط:** `openrouter_client._is_eligible_model` بقى يفلتر بالمجاني الفعلي + النص + context، وشيلنا شرط `"tools" in supported_parameters` فقط؛ باقي السلوك (الترتيب/الافتراضي/cache/fallback/quarantine) زي ما هو.
+- **فحص read-only واحد:** `GET https://openrouter.ai/api/v1/models` رجع 473 موديل؛ قبل التعديل 14 مؤهل وبعد التعديل 14 مؤهل؛ مفيش أسماء موديلات اتضافت (كل المؤهلين قبل كده كانوا بيدعموا tools)؛ الافتراضي فضل `z-ai/glm-5.3:free`.
+
+**ملفات:** `backend/app/llm/openrouter_client.py`، `backend/scripts/test_model_selection.py`، `backend/scripts/evaluate_ragas.py`، `docs/Tech-Stack.md`، `docs/Evaluation.md`، `docs/PRD.md`، `docs/PROGRESS.md`.
+
+**الاختبارات:** `python -m scripts.test_model_selection` عدّى؛ كل اختبارات CI الأوفلاين + ruff.
+**الحالة:** done؛ مفيش commit ومفيش أي chat/completions call.
+
+---
+
+## 2026-12-17 — Docs correction: `LangChain create_agent` is not used
+
+راجعنا الـdocs لكل ذكر لـ`create_agent`/tool-calling. `docs/Tech-Stack.md` يوضّح إن الـagent مبني من LangGraph nodes مباشرة (`app/agent/nodes.py`)، واختيار الأدوات deterministic عبر `select_tool` والتنفيذ/الموافقة عبر `tool_gate`، من غير `LangChain create_agent` ولا tool-calling من الموديل. مفيش statements تانية مخالفة في باقي الـdocs، ومفيش تغيير كود ولا commit.
 
 ---
 

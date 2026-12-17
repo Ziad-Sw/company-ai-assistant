@@ -71,7 +71,9 @@
         "errors": {
           "empty": "Enter a title for this conversation.",
           "tooLong": "Keep the title to {max} characters or fewer.",
-          "failed": "Couldn't rename the conversation — check your connection and try again.",
+          "validation": "That title wasn't accepted — check its length and try again.",
+          "failed": "Couldn't rename the conversation because of a server error. Try again in a moment.",
+          "network": "Couldn't reach the server — check your connection and try again.",
           "notFound": "This conversation no longer exists. Close this and refresh the page."
         }
       },

@@ -95,7 +95,7 @@ python -m scripts.apply_migrations
 | `payment_policies` | ✅ | ❌ | ✅ |
 | `company_info_support` | ✅ | ✅ | ✅ |
 
-**طبقتين حماية للصلاحيات:** (1) فحص deterministic داخل الـLangGraph node قبل تنفيذ أي tool، (2) Row Level Security (RLS) في Postgres نفسه — حتى لو حصل bug في الكود، الداتابيز ترفض البيانات مش مصرح بيها.
+**الصلاحيات:** الفحص deterministic داخل الـLangGraph (`check_permission` + `resolve_categories`) هو طبقة الحماية الفعلية للـbackend (اللي بيتصل بـ`postgres` وبيتخطى RLS). وRow Level Security (RLS) في Postgres طبقة ثانوية للوصول المباشر/المستقبلي بـ`anon`/`authenticated` (policies في migration 002).
 
 **حماية إضافية على جدول `profiles`:** قبل أي `DELETE` أو `UPDATE` لـ`role` على موظف من نوع `admin`، لازم فحص deterministic (مش قرار LLM) إن عدد الـadmins المتبقيين بعد العملية ≥ 1 — وإلا العملية تترفض على مستوى الـAPI قبل ما توصل للداتابيز أصلاً.
 
@@ -110,13 +110,13 @@ python -m scripts.apply_migrations
 
 | | الاختيار | التفاصيل |
 |---|---|---|
-| **LLM (المحادثة والـAgent)** | **OpenRouter** — الموديلات المجانية المؤهلة فقط | عن طريق OpenAI-compatible client؛ الـdropdown بيتملا ديناميكياً من الـmodels API ويعرض المؤهل بس (مجاني فعلاً + نصّي + tools + context كافي). حد: 50 request/يوم (20/دقيقة) بدون شراء، 1000/يوم بعد شراء $10 مرة واحدة (اختياري، مؤجل القرار) |
+| **LLM (المحادثة والـAgent)** | **OpenRouter** — الموديلات المجانية المؤهلة فقط | عن طريق OpenAI-compatible client؛ الـdropdown بيتملا ديناميكياً من الـmodels API ويعرض المؤهل بس (مجاني فعلاً + نصّي + context كافي). حد: 50 request/يوم (20/دقيقة) بدون شراء، 1000/يوم بعد شراء $10 مرة واحدة (اختياري، مؤجل القرار) |
 | **Embeddings** | **Gemini embedding API** (`gemini-embedding-001`) | مجاني، متعدد اللغات (بيخدم دعم عربي/إنجليزي) — **منفصل تماماً عن الـLLM**: الـembeddings بتحوّل النص لـvectors للبحث، مش بتولّد ردود |
 
 **فلتر الموديلات المؤهلة (`GET /models`):** القائمة مش كل موديل عليه `:free` — لازم يستوفي كل الشروط دي:
 - **مجاني فعلاً:** `prompt` و`completion` موجودين وصريحين صفر، وكل قيم `pricing` (زي `request` و`web_search` و`image` وغيرهم) صفر، ومفيش `overrides` (أسعار tiered للـprompts الطويلة). أي بند سعر غير صفر أو غير رقمي يستبعد الموديل.
 - **نصّي:** `input_modalities` فيه `text` و`output_modalities` = `["text"]` بالظبط.
-- **tool calling:** `"tools"` موجود في `supported_parameters` (الـagent محتاجها).
+- **مش شرط tool calling:** كل نداءات الموديل نصية عادية (من غير `tools`/`tool_choice`/function calling)، واختيار الأدوات وتنفيذها deterministic في الكود (`select_tool`/`tool_gate`).
 - **context كافي:** `context_length >= 65,536` — أسوأ grounded prompt محسوب من الحدود الفعلية (~49,800 tokens: 10 رسايل history بسقف 4096 + 5 chunks × 650 + system/question + output 4096) مع هامش للـtokenizers.
 - **ترتيب ثابت:** الأكبر `context_length` أولاً ثم `id`؛ أول عنصر هو الافتراضي في الواجهة، فترتيب OpenRouter المتغيّر مالوش تأثير.
 
@@ -129,7 +129,7 @@ python -m scripts.apply_migrations
 | الأداة | الدور |
 |---|---|
 | **LangGraph** | الـorchestration الكامل: الـstate (هوية الموظف، role، الـconversation)، الـconditional routing (فحص الصلاحية قبل أي tool)، HITL interrupts (موافقة بشرية لإجراءات حساسة)، الـmemory بين الرسائل |
-| **LangChain `create_agent`** | يُستخدم **جوه nodes الـLangGraph** تحديداً — الـharness الجاهز للـtool-calling بدل كتابة ReAct loop يدوي. مبني رسمياً فوق LangGraph، مش بديل له |
+| **LangChain `create_agent`** | **مش مستخدم** — الـagent مبني من LangGraph nodes مباشرة (`app/agent/nodes.py`) بنداءات LLM نصية عادية، واختيار الأدوات deterministic عبر `select_tool` من `app/agent/tools.py` والتنفيذ/الموافقة عبر `tool_gate`، مش عن طريق tool-calling من الموديل |
 
 **الـTools (المنفّذ):** السجل في `app/agent/tools.py` — أول tool فعلي هو `create_it_ticket` (بموافقة بشرية). الـretrieval نفسه مش tool في السجل: هو node (`retrieve`) بيتنادى بعد `select_action` لما مفيش tool، والـcategory بتتحدد في `decide_category` قبل فحص الصلاحية.
 
@@ -184,7 +184,7 @@ python -m scripts.apply_migrations
 | **RAGAS** | قياس جودة الـRAG: faithfulness، answer relevancy، context precision/recall — على golden dataset (30-50 سؤال). **القاضي (LLM judge) = Gemini `gemini-3.8-flash` (free tier)، مش OpenRouter** — فصل الحصة: judge-only، لا يُستخدم في أي رد employee-facing (التوليد في الـeval بيمر عبر OpenRouter = 1 طلب/سؤال عادةً، مع fallback محدود لموديل مؤهل لو فشل مؤقتاً قبل أول token، والقاضي على Gemini مجاني). الـembeddings بتاعة القاضي على `gemini-embedding-001`. |
 | **LangSmith** | tracing لكل خطوة في الـagent — **القرار النهائي (2026-11-27):** LangSmith لأن `langsmith` مثبت أصلاً (تبعية لـlanggraph) والتكامل مع LangGraph native (env vars + callback من غير SDK إضافي)، الـfree tier 5k traces/شهر من غير كارت. التفعيل conditional عبر `LANGSMITH_TRACING`/`LANGSMITH_API_KEY`/`LANGSMITH_PROJECT` — مقفول افتراضياً. |
 
-**قاعدة اختيار موديل الـeval (قرار auto — spec كان ساكت):** التوليد يستخدم موديل OpenRouter المؤهل اللي بيتختار وقت التشغيل من نفس list_free_models() وchoose_default_model() (يعني نفس فلتر المجاني/النص/tools/context) — مش اسم ثابت ممكن يختفي من القائمة. لو الموديل رجع 429/5xx/شبكة أو رد فاضي قبل أول token، الـclient بيجرّب بديل مؤهل ضمن نفس الـfallback/quarantine بتاع المنتج بدل ما يوقف. القاضي ثابت على Gemini (gemini-3.8-flash) لأنه خارج حصة OpenRouter. الـgolden dataset بيرجع الـcategory المتوقعة (مش قرار الموديل) لعزل جودة الـRAG عن التوجيه.
+**قاعدة اختيار موديل الـeval (قرار auto — spec كان ساكت):** التوليد يستخدم موديل OpenRouter المؤهل اللي بيتختار وقت التشغيل من نفس list_free_models() وchoose_default_model() (يعني نفس فلتر المجاني/النص/context) — مش اسم ثابت ممكن يختفي من القائمة. لو الموديل رجع 429/5xx/شبكة أو رد فاضي قبل أول token، الـclient بيجرّب بديل مؤهل ضمن نفس الـfallback/quarantine بتاع المنتج بدل ما يوقف. القاضي ثابت على Gemini (gemini-3.8-flash) لأنه خارج حصة OpenRouter. الـgolden dataset بيرجع الـcategory المتوقعة (مش قرار الموديل) لعزل جودة الـRAG عن التوجيه.
 
 ## 8. Deployment
 
